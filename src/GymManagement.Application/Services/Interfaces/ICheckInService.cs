@@ -1,9 +1,16 @@
 using GymManagementApi.DTOs;
+using GymManagementApi.Services;
 
 namespace GymManagementApi.Services.Interfaces;
 
 public interface ICheckInService
 {
-    Task<ServiceResult<CheckInDto>> ProcessCheckInAsync(CreateCheckInDto dto, int currentUserId, string currentUserRole);
-    Task<IEnumerable<CheckInDto>> GetHistoryAsync(int currentUserId, string currentUserRole);
+    /// <summary>Issues a short-lived code the client shows at reception.</summary>
+    Task<ServiceResult<GatePassDto>> IssuePassAsync(CurrentUser caller);
+
+    /// <summary>Records a visit. Reception (administrator) only.</summary>
+    Task<ServiceResult<CheckInDto>> RegisterAsync(CreateCheckInDto dto, CurrentUser caller);
+
+    Task<IEnumerable<CheckInDto>> GetHistoryAsync(CurrentUser caller);
+    Task<GymLoadDto> GetLoadAsync();
 }

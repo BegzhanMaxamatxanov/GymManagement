@@ -7,12 +7,12 @@ public class WorkoutExerciseInputValidator : AbstractValidator<WorkoutExerciseIn
 {
     public WorkoutExerciseInputValidator()
     {
-        RuleFor(x => x.ExerciseId).GreaterThan(0).WithMessage("ExerciseId must be greater than 0.");
+        RuleFor(x => x.ExerciseId).GreaterThan(0).WithMessage("Выберите упражнение.");
         RuleFor(x => x.Sets)
-            .GreaterThan(0).WithMessage("Sets must be a positive number.")
-            .LessThanOrEqualTo(100).WithMessage("Sets must not exceed 100.");
+            .GreaterThan(0).WithMessage("Количество подходов должно быть больше нуля.")
+            .LessThanOrEqualTo(100).WithMessage("Подходов не может быть больше 100.");
         RuleFor(x => x.Repetitions)
-            .GreaterThan(0).WithMessage("Repetitions must be a positive number.")
-            .LessThanOrEqualTo(1000).WithMessage("Repetitions must not exceed 1000.");
+            .GreaterThan(0).WithMessage("Количество повторений должно быть больше нуля.")
+            .LessThanOrEqualTo(1000).WithMessage("Повторений не может быть больше 1000.");
     }
 }

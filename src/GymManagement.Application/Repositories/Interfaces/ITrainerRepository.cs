@@ -4,17 +4,15 @@ namespace GymManagementApi.Repositories.Interfaces;
 
 public interface ITrainerRepository
 {
-    Task<IEnumerable<Trainer>> GetAllAsync();
+    Task<List<Trainer>> GetAllAsync(bool includeArchived = false);
     Task<Trainer?> GetByIdAsync(int id);
     Task<Trainer?> GetByIdTrackingAsync(int id);
-    Task<Trainer?> GetByIdWithPlansAsync(int id);
+
+    /// <summary>The coach card explicitly linked to an account. Names are never used for matching.</summary>
     Task<Trainer?> GetByUserIdAsync(int userId);
-    Task<Trainer?> GetByNameAsync(string name);
+
+    Task<Trainer?> GetByUserIdTrackingAsync(int userId);
     Task AddAsync(Trainer trainer);
-    Task UpdateAsync(Trainer trainer);
-    Task DeleteAsync(Trainer trainer);
-    Task<bool> HasWorkoutPlansAsync(int trainerId);
-    Task<int> CountAsync();
     Task<(string TrainerName, int PlansCount)?> GetTopTrainerByWorkoutPlansAsync();
     Task SaveChangesAsync();
 }

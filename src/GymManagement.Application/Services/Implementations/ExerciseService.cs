@@ -1,4 +1,5 @@
 using FluentValidation;
+using GymManagementApi.Common;
 using GymManagementApi.DTOs;
 using GymManagementApi.Models;
 using GymManagementApi.Repositories.Interfaces;
@@ -13,28 +14,29 @@ public class ExerciseService : IExerciseService
     private readonly IValidator<CreateExerciseDto> _createValidator;
     private readonly IValidator<UpdateExerciseDto> _updateValidator;
 
+    private readonly IMediaCleanup _media;
+
     public ExerciseService(
         IExerciseRepository exerciseRepository,
+        IMediaCleanup media,
         IValidator<CreateExerciseDto> createValidator,
         IValidator<UpdateExerciseDto> updateValidator)
     {
         _exerciseRepository = exerciseRepository;
+        _media = media;
         _createValidator = createValidator;
         _updateValidator = updateValidator;
     }
 
-    public async Task<IEnumerable<ExerciseDto>> GetAllAsync(string? muscleGroup, string? search)
-    {
-        var exercises = await _exerciseRepository.GetAllAsync(muscleGroup, search);
-        return exercises.Select(MapToDto);
-    }
+    public async Task<PagedList<ExerciseDto>> GetPageAsync(string? muscleGroup, string? search, PagedQuery page) =>
+        (await _exerciseRepository.GetPageAsync(muscleGroup, search, page)).Map(MapToDto);
 
     public async Task<ServiceResult<ExerciseDto>> GetByIdAsync(int id)
     {
         var exercise = await _exerciseRepository.GetByIdAsync(id);
         if (exercise == null)
         {
-            return ServiceResult<ExerciseDto>.Failure($"Exercise with ID '{id}' was not found.", StatusCodes.Status404NotFound);
+            return ServiceResult<ExerciseDto>.Failure("Упражнение не найдено.", StatusCodes.Status404NotFound);
         }
 
         return ServiceResult<ExerciseDto>.Success(MapToDto(exercise));
@@ -51,12 +53,12 @@ public class ExerciseService : IExerciseService
 
         if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
         {
-            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
+            return ServiceResult<ExerciseDto>.Failure("Некорректная или небезопасная ссылка на изображение.", StatusCodes.Status400BadRequest);
         }
 
         if (!MediaUrlValidator.IsSafeVideoUrl(dto.VideoUrl))
         {
-            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe video URL.", StatusCodes.Status400BadRequest);
+            return ServiceResult<ExerciseDto>.Failure("Некорректная или небезопасная ссылка на видео.", StatusCodes.Status400BadRequest);
         }
 
         var exercise = new Exercise
@@ -83,22 +85,23 @@ public class ExerciseService : IExerciseService
             return ServiceResult<ExerciseDto>.Failure(firstError, StatusCodes.Status400BadRequest, validation.ToDictionary());
         }
 
-        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
-        {
-            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
-        }
-
         if (!MediaUrlValidator.IsSafeVideoUrl(dto.VideoUrl))
         {
-            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe video URL.", StatusCodes.Status400BadRequest);
+            return ServiceResult<ExerciseDto>.Failure("Некорректная или небезопасная ссылка на видео.", StatusCodes.Status400BadRequest);
         }
 
         var exercise = await _exerciseRepository.GetByIdTrackingAsync(id);
         if (exercise == null)
         {
-            return ServiceResult<ExerciseDto>.Failure($"Exercise with ID '{id}' was not found.", StatusCodes.Status404NotFound);
+            return ServiceResult<ExerciseDto>.Failure("Упражнение не найдено.", StatusCodes.Status404NotFound);
         }
 
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl, exercise.ImageUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Некорректная или небезопасная ссылка на изображение.");
+        }
+
+        var previousImage = exercise.ImageUrl;
         exercise.Name = dto.Name.Trim();
         exercise.Description = dto.Description.Trim();
         exercise.MuscleGroup = dto.MuscleGroup.Trim();
@@ -110,27 +113,30 @@ public class ExerciseService : IExerciseService
 
         await _exerciseRepository.SaveChangesAsync();
 
+        await _media.ReleaseAsync(previousImage, exercise.ImageUrl);
+
         return ServiceResult<ExerciseDto>.Success(MapToDto(exercise));
     }
 
     public async Task<ServiceResult<ExerciseDto>> UpdateMediaAsync(int id, UpdateExerciseMediaDto dto)
     {
-        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
-        {
-            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
-        }
-
         if (!MediaUrlValidator.IsSafeVideoUrl(dto.VideoUrl))
         {
-            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe video URL.", StatusCodes.Status400BadRequest);
+            return ServiceResult<ExerciseDto>.Failure("Некорректная или небезопасная ссылка на видео.", StatusCodes.Status400BadRequest);
         }
 
         var exercise = await _exerciseRepository.GetByIdTrackingAsync(id);
         if (exercise == null)
         {
-            return ServiceResult<ExerciseDto>.Failure($"Exercise with ID '{id}' was not found.", StatusCodes.Status404NotFound);
+            return ServiceResult<ExerciseDto>.Failure("Упражнение не найдено.", StatusCodes.Status404NotFound);
         }
 
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl, exercise.ImageUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Некорректная или небезопасная ссылка на изображение.");
+        }
+
+        var previousImage = exercise.ImageUrl;
         if (!string.IsNullOrWhiteSpace(dto.ImageUrl))
         {
             exercise.ImageUrl = dto.ImageUrl.Trim();
@@ -143,6 +149,8 @@ public class ExerciseService : IExerciseService
 
         await _exerciseRepository.SaveChangesAsync();
 
+        await _media.ReleaseAsync(previousImage, exercise.ImageUrl);
+
         return ServiceResult<ExerciseDto>.Success(MapToDto(exercise));
     }
 
@@ -151,18 +159,19 @@ public class ExerciseService : IExerciseService
         var exercise = await _exerciseRepository.GetByIdWithWorkoutExercisesAsync(id);
         if (exercise == null)
         {
-            return ServiceResult.Failure($"Exercise with ID '{id}' was not found.", StatusCodes.Status404NotFound);
+            return ServiceResult.Failure("Упражнение не найдено.", StatusCodes.Status404NotFound);
         }
 
         if (exercise.WorkoutExercises.Any())
         {
-            return ServiceResult.Failure("Cannot delete an exercise that is currently in workout plans.", StatusCodes.Status400BadRequest);
+            return ServiceResult.Failure("Нельзя удалить упражнение, которое входит в программы тренировок.", StatusCodes.Status400BadRequest);
         }
 
         await _exerciseRepository.DeleteAsync(exercise);
         await _exerciseRepository.SaveChangesAsync();
+        await _media.ReleaseAsync(exercise.ImageUrl);
 
-        return ServiceResult.Ok("Exercise deleted successfully.");
+        return ServiceResult.Ok("Упражнение удалено.");
     }
 
     private static ExerciseDto MapToDto(Exercise e) => new()

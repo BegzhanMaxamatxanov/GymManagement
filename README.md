@@ -1,142 +1,84 @@
-# APEX Gym Management System (Backend & SPA Frontend)
+# APEX Gym Management System
 
-Современная экосистема для фитнес-клуба на **.NET 10** и **PostgreSQL**, построенная по принципам **Clean Architecture** и **SOLID**, с разделением на проекты в папке `src/` (`Domain`, `Application`, `Persistence`, `Api`), JWT-авторизацией, кошельком, турникетом (СКУД) и встроенным SPA веб-интерфейсом.
+Система управления фитнес-клубом: REST API на **ASP.NET Core (.NET 10)** и **PostgreSQL 16** плюс веб-интерфейс (SPA на ванильном JS), который отдаётся тем же процессом.
 
----
+## Что умеет
 
-## Архитектура решения (`src/`)
+| Роль | Возможности |
+| :--- | :--- |
+| Гость | Лендинг, тарифы, тренеры, каталог упражнений, регистрация с подтверждением email, восстановление пароля |
+| Клиент | Абонементы (покупка с кошелька, продление, заморозка), записи к тренеру, пропуск в зал по одноразовому коду, программы тренировок, прогресс и личные рекорды, уведомления, профиль (телефон, 2FA, смена email, удаление аккаунта) |
+| Тренер | Записи и их статусы, свои программы и назначение их клиентам, список клиентов, медиа упражнений, профиль |
+| Админ | Записи, абонементы с возвратом, тренеры и архив, каталог, пользователи (поиск, роли, блокировка, удаление), пополнение кошельков, проход по коду, инвайты тренеров, выручка и CSV, тарифы, журнал действий |
 
-Решение разделено на независимые проекты в папке `src/` строго по принципам Clean Architecture и SOLID:
+Онлайн-оплаты нет: кошелёк пополняет только администратор на ресепшене.
+
+## Структура
 
 ```text
-GymManagement/
-├── .gitignore
-├── Dockerfile
-├── docker-compose.yml
-├── GymManagement.sln
-├── README.md
-│
-└── src/
-    ├── GymManagement.Domain/                 # Сущности и базовые доменные типы
-    │   ├── Entities/
-    │   │   ├── User.cs
-    │   │   ├── Trainer.cs
-    │   │   ├── Membership.cs
-    │   │   ├── Exercise.cs
-    │   │   ├── WorkoutPlan.cs
-    │   │   ├── WorkoutExercise.cs
-    │   │   ├── CheckIn.cs
-    │   │   ├── WalletTransaction.cs
-    │   │   ├── UserRole.cs
-    │   │   ├── MembershipType.cs
-    │   │   └── MembershipStatus.cs
-    │   └── GymManagement.Domain.csproj
-    │
-    ├── GymManagement.Application/            # Бизнес-логика, сервисы, DTO, валидаторы
-    │   ├── DTOs/
-    │   │   ├── Analytics/
-    │   │   ├── Auth/
-    │   │   ├── CheckIns/
-    │   │   ├── Common/
-    │   │   ├── Exercises/
-    │   │   ├── Memberships/
-    │   │   ├── Trainers/
-    │   │   ├── Wallet/
-    │   │   └── WorkoutPlans/
-    │   ├── Repositories/
-    │   │   └── Interfaces/                   # Интерфейсы репозиториев
-    │   │       ├── IUserRepository.cs
-    │   │       ├── ITrainerRepository.cs
-    │   │       ├── IExerciseRepository.cs
-    │   │       ├── IMembershipRepository.cs
-    │   │       ├── IWorkoutPlanRepository.cs
-    │   │       ├── ICheckInRepository.cs
-    │   │       └── IWalletRepository.cs
-    │   ├── Services/
-    │   │   ├── Interfaces/                   # Интерфейсы сервисов
-    │   │   │   ├── IAuthService.cs
-    │   │   │   ├── ITrainerService.cs
-    │   │   │   ├── IExerciseService.cs
-    │   │   │   ├── IMembershipService.cs
-    │   │   │   ├── IWorkoutPlanService.cs
-    │   │   │   ├── ICheckInService.cs
-    │   │   │   ├── IWalletService.cs
-    │   │   │   ├── IAnalyticsService.cs
-    │   │   │   └── IJwtService.cs
-    │   │   └── Implementations/              # Реализации бизнес-сервисов
-    │   │       ├── AuthService.cs
-    │   │       ├── TrainerService.cs
-    │   │       ├── ExerciseService.cs
-    │   │       ├── MembershipService.cs
-    │   │       ├── WorkoutPlanService.cs
-    │   │       ├── CheckInService.cs
-    │   │       ├── WalletService.cs
-    │   │       ├── AnalyticsService.cs
-    │   │       └── JwtService.cs
-    │   ├── Validators/                       # FluentValidation валидаторы
-    │   ├── ServiceResult.cs
-    │   └── GymManagement.Application.csproj
-    │
-    ├── GymManagement.Persistence/            # Доступ к данным и EF Core
-    │   ├── AppDbContext.cs                   # PostgreSQL DbContext
-    │   ├── DataSeeder.cs                     # Автоматический сидер демо-данных
-    │   ├── Repositories/
-    │   │   └── Implementations/              # EF Core реализации репозиториев
-    │   │       ├── UserRepository.cs
-    │   │       ├── TrainerRepository.cs
-    │   │       ├── ExerciseRepository.cs
-    │   │       ├── MembershipRepository.cs
-    │   │       ├── WorkoutPlanRepository.cs
-    │   │       ├── CheckInRepository.cs
-    │   │       └── WalletRepository.cs
-    │   └── GymManagement.Persistence.csproj
-    │
-    └── GymManagement.Api/                    # REST API точка входа и SPA клиент
-        ├── Controllers/                      # Тонкие API-контроллеры
-        │   ├── AnalyticsController.cs
-        │   ├── AuthController.cs
-        │   ├── CheckInsController.cs
-        │   ├── ExercisesController.cs
-        │   ├── MembershipsController.cs
-        │   ├── TrainersController.cs
-        │   ├── WalletController.cs
-        │   └── WorkoutPlansController.cs
-        ├── Program.cs                        # DI регистрация, Middleware
-        ├── appsettings.json
-        ├── wwwroot/                          # Веб-клиент (SPA с личными кабинетами)
-        └── GymManagement.Api.csproj
+src/GymManagement.Domain        сущности и перечисления
+src/GymManagement.Application   сервисы, DTO, валидаторы, интерфейсы репозиториев
+src/GymManagement.Persistence   AppDbContext, миграции EF Core, репозитории, сидер
+src/GymManagement.Api           контроллеры, настройка приложения, wwwroot (SPA)
+tests/GymManagement.Tests       интеграционные тесты на настоящем PostgreSQL
 ```
 
----
-
-## Стек технологий
-
-* **Backend**: C# (.NET 10), ASP.NET Core Web API
-* **Архитектура**: Clean Architecture + SOLID
-* **База данных**: PostgreSQL 16 + Entity Framework Core (`Npgsql.EntityFrameworkCore.PostgreSQL`)
-* **Безопасность**: JWT Bearer Tokens, BCrypt пароли
-* **Валидация**: FluentValidation
-* **Документация**: Swagger / OpenAPI
-* **Контейнеризация**: Docker, Docker Compose
-* **Frontend**: HTML5, Modern CSS, Vanilla JS, Lucide Icons (встроены в `wwwroot`)
-
----
-
-## Быстрый запуск с Docker
+## Локальная разработка
 
 ```bash
-docker compose up -d --build
+docker compose up -d postgres                 # PostgreSQL на 127.0.0.1:5438
+dotnet run --project src/GymManagement.Api    # http://localhost:5144, Swagger: /swagger
 ```
 
-API и фронтенд будут доступны по адресу: **http://localhost:5100**  
-Swagger UI: **http://localhost:5100/swagger**
-
----
-
-## Тестовые учетные записи
+В `Development` создаются демо-данные, ключи подписи генерируются при старте (после перезапуска нужно войти заново), а без настроенного SMTP письма с кодами печатаются в лог.
 
 | Роль | Email | Пароль |
 | :--- | :--- | :--- |
-| **Admin** | `admin@gym.com` | `Admin123!` |
-| **Trainer** | `trainer@gym.com` | `Trainer123!` |
-| **User** | `user@gym.com` | `User123!` |
+| Admin | `admin@gym.com` | `Admin123!` |
+| Trainer | `trainer@gym.com`, `viktor@gym.com` | `Trainer123!` |
+| User | `user@gym.com` | `User123!` |
+
+Чтобы письма уходили по-настоящему:
+
+```bash
+cd src/GymManagement.Api
+dotnet user-secrets set "EmailSmtp:Username" "<адрес отправителя>"
+dotnet user-secrets set "EmailSmtp:FromEmail" "<адрес отправителя>"
+dotnet user-secrets set "EmailSmtp:Password" "<пароль приложения>"
+```
+
+## Запуск в Docker (Production)
+
+```bash
+cp .env.example .env     # заполните ключи, первого администратора и SMTP
+docker compose up -d --build
+```
+
+Интерфейс: http://localhost:5100.
+
+* Без `JWT_KEY` и `OTP_KEY` приложение не запускается. Ключ, который раньше лежал в репозитории, отклоняется.
+* Демо-аккаунтов в `Production` нет. Первый администратор создаётся из `BOOTSTRAP_ADMIN_EMAIL` и `BOOTSTRAP_ADMIN_PASSWORD`; после первого входа включите 2FA и удалите пароль из `.env`.
+* Swagger в `Production` выключен.
+* Контейнер отдаёт только HTTP. Для доступа из интернета поставьте перед ним обратный прокси с TLS и задайте `BEHIND_PROXY=true` (тогда порт API не должен быть доступен в обход прокси).
+* Загруженные картинки лежат в томе `uploads`; его и том базы нужно включить в резервное копирование.
+
+## Настройки клуба
+
+Раздел `Club` в `appsettings.json` (или переменные `Club__*`): часовой пояс, символ валюты, часы работы, горизонт записи, срок бесплатной отмены, длительность заморозки, срок жизни пропуска и защита от повторного прохода. Цены и названия тарифов редактирует администратор в интерфейсе.
+
+## Схема базы
+
+Используются миграции EF Core; они применяются при старте, и при ошибке приложение не запускается. База, созданная прежней версией без миграций, обновляется автоматически: перед первым запуском сделайте резервную копию.
+
+```bash
+dotnet tool restore
+dotnet ef migrations add <Name> -p src/GymManagement.Persistence -s src/GymManagement.Api -o Migrations
+```
+
+## Тесты
+
+Нужен доступный PostgreSQL; каждая тестовая база создаётся и удаляется автоматически.
+
+```bash
+TEST_DATABASE="Host=127.0.0.1;Port=5438;Username=postgres;Password=postgres" dotnet test tests/GymManagement.Tests
+```

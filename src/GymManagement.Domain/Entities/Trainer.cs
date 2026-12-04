@@ -8,10 +8,10 @@ public class Trainer
     public int ExperienceYears { get; set; }
     public string ImageUrl { get; set; } = string.Empty;
     public string Bio { get; set; } = string.Empty;
-    public double Rating { get; set; } = 4.9;
-    public int SessionsCount { get; set; } = 120;
-    public int ReviewsCount { get; set; } = 45;
     public int? UserId { get; set; }
+
+    /// <summary>Archived coaches are hidden and cannot be booked, but their history remains.</summary>
+    public bool IsArchived { get; set; }
 
     public List<WorkoutPlan> WorkoutPlans { get; set; } = new();
     public List<SessionBooking> SessionBookings { get; set; } = new();

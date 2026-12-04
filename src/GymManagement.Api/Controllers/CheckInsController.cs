@@ -1,48 +1,26 @@
-using System.Security.Claims;
 using GymManagementApi.DTOs;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GymManagementApi.Controllers;
 
-[ApiController]
 [Route("api/check-ins")]
-[Route("api/check-in")]
-public class CheckInsController : ControllerBase
+[Authorize(Roles = "User,Admin")]
+public class CheckInsController : ApiController
 {
-    private readonly ICheckInService _checkInService;
+    private readonly ICheckInService _checkIns;
 
-    public CheckInsController(ICheckInService checkInService)
-    {
-        _checkInService = checkInService;
-    }
+    public CheckInsController(ICheckInService checkIns) => _checkIns = checkIns;
 
-    private int CurrentUserId =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
-
-    private string CurrentUserRole =>
-        User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
+    [HttpPost("pass")]
+    [Authorize(Roles = "User")]
+    public async Task<ActionResult<GatePassDto>> IssuePass() => FromResult(await _checkIns.IssuePassAsync(Caller));
 
     [HttpPost]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<CheckInDto>> CheckIn([FromBody] CreateCheckInDto? dto = null)
-    {
-        var result = await _checkInService.ProcessCheckInAsync(dto ?? new CreateCheckInDto(), CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Check-in failed."));
-        }
-
-        return Ok(result.Data);
-    }
+    [Authorize(Roles = "Admin")]
+    public async Task<ActionResult<CheckInDto>> Register(CreateCheckInDto dto) => FromResult(await _checkIns.RegisterAsync(dto, Caller));
 
     [HttpGet]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<IEnumerable<CheckInDto>>> GetHistory()
-    {
-        var history = await _checkInService.GetHistoryAsync(CurrentUserId, CurrentUserRole);
-        return Ok(history);
-    }
+    public async Task<ActionResult<IEnumerable<CheckInDto>>> GetHistory() => Ok(await _checkIns.GetHistoryAsync(Caller));
 }

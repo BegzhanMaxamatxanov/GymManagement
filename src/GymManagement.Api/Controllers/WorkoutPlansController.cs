@@ -1,86 +1,46 @@
-using System.Security.Claims;
 using GymManagementApi.DTOs;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GymManagementApi.Controllers;
 
-[ApiController]
 [Route("api/workout-plans")]
-public class WorkoutPlansController : ControllerBase
+[Authorize]
+public class WorkoutPlansController : ApiController
 {
-    private readonly IWorkoutPlanService _workoutPlanService;
+    private readonly IWorkoutPlanService _plans;
 
-    public WorkoutPlansController(IWorkoutPlanService workoutPlanService)
-    {
-        _workoutPlanService = workoutPlanService;
-    }
-
-    private int CurrentUserId =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
-
-    private string CurrentUserRole =>
-        User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
+    public WorkoutPlansController(IWorkoutPlanService plans) => _plans = plans;
 
     [HttpGet]
-    [Authorize]
-    public async Task<ActionResult<IEnumerable<WorkoutPlanDto>>> GetAll()
-    {
-        var plans = await _workoutPlanService.GetAllAsync();
-        return Ok(plans);
-    }
+    public async Task<ActionResult<IEnumerable<WorkoutPlanDto>>> GetAll() => Ok(await _plans.GetAllAsync(Caller));
 
     [HttpGet("{id:int}")]
-    [Authorize]
-    public async Task<ActionResult<WorkoutPlanDto>> GetById(int id)
-    {
-        var result = await _workoutPlanService.GetByIdAsync(id);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "WorkoutPlan not found."));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<WorkoutPlanDto>> GetById(int id) => FromResult(await _plans.GetByIdAsync(id, Caller));
 
     [HttpPost]
     [Authorize(Roles = "Trainer,Admin")]
-    public async Task<ActionResult<WorkoutPlanDto>> Create([FromBody] CreateWorkoutPlanDto dto)
-    {
-        var result = await _workoutPlanService.CreateAsync(dto, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to create workout plan.", result.ValidationErrors));
-        }
-
-        return CreatedAtAction(nameof(GetById), new { id = result.Data!.Id }, result.Data);
-    }
+    public async Task<ActionResult<WorkoutPlanDto>> Create(CreateWorkoutPlanDto dto) => FromResult(await _plans.CreateAsync(dto, Caller));
 
     [HttpPut("{id:int}")]
     [Authorize(Roles = "Trainer,Admin")]
-    public async Task<ActionResult<WorkoutPlanDto>> Update(int id, [FromBody] UpdateWorkoutPlanDto dto)
-    {
-        var result = await _workoutPlanService.UpdateAsync(id, dto, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to update workout plan.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<WorkoutPlanDto>> Update(int id, UpdateWorkoutPlanDto dto) =>
+        FromResult(await _plans.UpdateAsync(id, dto, Caller));
 
     [HttpDelete("{id:int}")]
     [Authorize(Roles = "Trainer,Admin")]
-    public async Task<IActionResult> Delete(int id)
-    {
-        var result = await _workoutPlanService.DeleteAsync(id, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to delete workout plan."));
-        }
+    public async Task<IActionResult> Delete(int id) => FromMessage(await _plans.DeleteAsync(id, Caller));
 
-        return Ok(new { statusCode = 200, message = result.ErrorMessage ?? "Workout plan deleted successfully." });
-    }
+    [HttpGet("{id:int}/assignments")]
+    [Authorize(Roles = "Trainer,Admin")]
+    public async Task<ActionResult<List<PlanAssigneeDto>>> GetAssignees(int id) => FromResult(await _plans.GetAssigneesAsync(id, Caller));
+
+    [HttpPost("{id:int}/assignments")]
+    [Authorize(Roles = "Trainer,Admin")]
+    public async Task<IActionResult> Assign(int id, AssignWorkoutPlanDto dto) => FromMessage(await _plans.AssignAsync(id, dto.UserId, Caller));
+
+    [HttpDelete("{id:int}/assignments/{userId:int}")]
+    [Authorize(Roles = "Trainer,Admin")]
+    public async Task<IActionResult> Unassign(int id, int userId) => FromMessage(await _plans.UnassignAsync(id, userId, Caller));
 }

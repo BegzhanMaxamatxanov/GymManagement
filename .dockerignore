@@ -3,3 +3,8 @@
 **/bin
 **/obj
 **/.idea
+
+**/.env
+**/wwwroot/uploads
+tests
+.git

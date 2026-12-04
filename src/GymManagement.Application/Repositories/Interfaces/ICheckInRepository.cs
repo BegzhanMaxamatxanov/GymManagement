@@ -4,8 +4,9 @@ namespace GymManagementApi.Repositories.Interfaces;
 
 public interface ICheckInRepository
 {
-    Task<IEnumerable<CheckIn>> GetHistoryAsync(int? userId, int limit = 50);
+    Task<IReadOnlyList<CheckIn>> GetHistoryAsync(int? userId, int limit = 50);
+    Task<CheckIn?> GetLastGrantedAsync(int userId);
     Task AddAsync(CheckIn checkIn);
-    Task<int> CountTodayGrantedAsync(DateTime startOfToday);
+    Task<int> CountGrantedSinceAsync(DateTime sinceUtc);
     Task SaveChangesAsync();
 }

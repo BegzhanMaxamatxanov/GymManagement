@@ -1,170 +1,99 @@
+using GymManagementApi.Common;
 using GymManagementApi.Models;
+using GymManagementApi.Options;
 using GymManagementApi.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace GymManagementApi.Repositories.Implementations;
 
 public class MembershipRepository : IMembershipRepository
 {
     private readonly AppDbContext _context;
+    private readonly int _freezeDays;
 
-    public MembershipRepository(AppDbContext context)
+    public MembershipRepository(AppDbContext context, IOptions<ClubOptions> options)
     {
         _context = context;
+        _freezeDays = options.Value.FreezeDays;
     }
 
-    public async Task<IEnumerable<Membership>> GetAllAsync(int? userId)
-    {
-        var query = _context.Memberships
+    public Task<PagedList<Membership>> GetPageAsync(int? userId, PagedQuery page) =>
+        _context.Memberships
             .AsNoTracking()
             .Include(m => m.User)
-            .AsQueryable();
+            .Where(m => userId == null || m.UserId == userId)
+            .OrderByDescending(m => m.Id)
+            .ToPagedListAsync(page);
 
-        if (userId.HasValue)
-        {
-            query = query.Where(m => m.UserId == userId.Value);
-        }
+    public Task<Membership?> GetByIdAsync(int id) =>
+        _context.Memberships.AsNoTracking().Include(m => m.User).FirstOrDefaultAsync(m => m.Id == id);
 
-        return await query.ToListAsync();
-    }
+    public Task<Membership?> GetByIdWithUserAsync(int id) =>
+        _context.Memberships.Include(m => m.User).FirstOrDefaultAsync(m => m.Id == id);
 
-    public async Task<Membership?> GetByIdAsync(int id)
-    {
-        return await _context.Memberships
-            .AsNoTracking()
-            .Include(m => m.User)
-            .FirstOrDefaultAsync(m => m.Id == id);
-    }
-
-    public async Task<Membership?> GetByIdWithUserAsync(int id)
-    {
-        return await _context.Memberships
-            .Include(m => m.User)
-            .FirstOrDefaultAsync(m => m.Id == id);
-    }
-
-    public async Task<Membership?> GetActiveByUserIdAsync(int userId, DateTime now)
-    {
-        return await _context.Memberships
-            .Where(m => m.UserId == userId &&
-                        m.Status == MembershipStatus.Active &&
-                        m.EndDate >= now)
+    public Task<Membership?> GetCurrentByUserIdAsync(int userId, DateTime now) =>
+        _context.Memberships
+            .Where(m => m.UserId == userId && m.Status == MembershipStatus.Active
+                && m.StartDate <= now && m.EndDate >= now)
             .OrderByDescending(m => m.EndDate)
             .FirstOrDefaultAsync();
-    }
 
-    public async Task<Membership?> GetFrozenByUserIdAsync(int userId)
-    {
-        return await _context.Memberships
-            .FirstOrDefaultAsync(m => m.UserId == userId && m.Status == MembershipStatus.Frozen);
-    }
+    public Task<Membership?> GetFrozenByUserIdAsync(int userId) =>
+        _context.Memberships.FirstOrDefaultAsync(m => m.UserId == userId && m.Status == MembershipStatus.Frozen);
 
-    public async Task<List<Membership>> GetActiveListByUserIdAsync(int userId, DateTime now)
-    {
-        return await _context.Memberships
-            .Where(m => m.UserId == userId &&
-                        m.Status == MembershipStatus.Active &&
-                        m.EndDate >= now)
+    public Task<List<Membership>> GetLiveByUserIdAsync(int userId, DateTime now) =>
+        _context.Memberships
+            .Where(m => m.UserId == userId
+                && (m.Status == MembershipStatus.Active || m.Status == MembershipStatus.Frozen)
+                && m.EndDate >= now)
+            .OrderBy(m => m.StartDate)
             .ToListAsync();
-    }
 
-    public async Task<List<Membership>> GetActiveOrFrozenListByUserIdAsync(int userId)
-    {
-        return await _context.Memberships
-            .Where(m => m.UserId == userId &&
-                        (m.Status == MembershipStatus.Active || m.Status == MembershipStatus.Frozen))
-            .ToListAsync();
-    }
+    public Task<bool> HasCoverageAtAsync(int userId, DateTime moment) =>
+        _context.Memberships.AnyAsync(m => m.UserId == userId
+            && (m.Status == MembershipStatus.Active || m.Status == MembershipStatus.Frozen)
+            && m.StartDate <= moment && m.EndDate >= moment);
 
     public async Task AutoExpireAsync(int? userId, DateTime now)
     {
-        var unfreezeThreshold = now.AddDays(-14);
-        var frozenQuery = _context.Memberships
-            .Where(m => m.Status == MembershipStatus.Frozen &&
-                        m.FrozenAt != null &&
-                        m.FrozenAt <= unfreezeThreshold);
+        var unfreezeThreshold = now.AddDays(-_freezeDays);
 
-        if (userId.HasValue)
+        var thawed = await _context.Memberships
+            .Where(m => m.Status == MembershipStatus.Frozen && m.FrozenAt != null && m.FrozenAt <= unfreezeThreshold
+                && (userId == null || m.UserId == userId))
+            .ToListAsync();
+
+        foreach (var m in thawed)
         {
-            frozenQuery = frozenQuery.Where(m => m.UserId == userId.Value);
+            m.FrozenAt = null;
+            m.Status = m.EndDate < now ? MembershipStatus.Expired : MembershipStatus.Active;
         }
 
-        var toUnfreeze = await frozenQuery.ToListAsync();
-        bool changed = false;
-        if (toUnfreeze.Any())
+        var expired = await _context.Memberships
+            .Where(m => m.Status == MembershipStatus.Active && m.EndDate < now && (userId == null || m.UserId == userId))
+            .ToListAsync();
+
+        foreach (var m in expired)
         {
-            foreach (var m in toUnfreeze)
-            {
-                m.FrozenAt = null;
-                m.Status = m.EndDate < now ? MembershipStatus.Expired : MembershipStatus.Active;
-            }
-            changed = true;
+            m.Status = MembershipStatus.Expired;
         }
 
-        var query = _context.Memberships
-            .Where(m => m.Status == MembershipStatus.Active && m.EndDate < now);
-
-        if (userId.HasValue)
-        {
-            query = query.Where(m => m.UserId == userId.Value);
-        }
-
-        var expired = await query.ToListAsync();
-        if (expired.Any())
-        {
-            foreach (var m in expired)
-            {
-                m.Status = MembershipStatus.Expired;
-            }
-            changed = true;
-        }
-
-        if (changed)
+        if (thawed.Count > 0 || expired.Count > 0)
         {
             await _context.SaveChangesAsync();
         }
     }
 
-    public async Task<bool> HasOtherActiveMembershipAsync(int userId, int excludeId, DateTime now)
-    {
-        return await _context.Memberships
-            .AnyAsync(other => other.Id != excludeId &&
-                               other.UserId == userId &&
-                               other.Status == MembershipStatus.Active &&
-                               other.EndDate >= now);
-    }
+    public async Task AddAsync(Membership membership) => await _context.Memberships.AddAsync(membership);
 
-    public async Task AddAsync(Membership membership)
-    {
-        await _context.Memberships.AddAsync(membership);
-    }
+    public Task<int> CountActiveAsync(DateTime now) =>
+        _context.Memberships.CountAsync(m =>
+            m.Status == MembershipStatus.Active && m.StartDate <= now && m.EndDate >= now);
 
-    public Task UpdateAsync(Membership membership)
-    {
-        _context.Memberships.Update(membership);
-        return Task.CompletedTask;
-    }
+    public Task<int> CountExpiredAsync(DateTime now) =>
+        _context.Memberships.CountAsync(m =>
+            m.Status == MembershipStatus.Expired || (m.Status == MembershipStatus.Active && m.EndDate < now));
 
-    public Task DeleteAsync(Membership membership)
-    {
-        _context.Memberships.Remove(membership);
-        return Task.CompletedTask;
-    }
-
-    public async Task<int> CountActiveAsync(DateTime now)
-    {
-        return await _context.Memberships.CountAsync(m => m.Status == MembershipStatus.Active && m.EndDate >= now);
-    }
-
-    public async Task<int> CountExpiredAsync(DateTime now)
-    {
-        return await _context.Memberships.CountAsync(m =>
-            m.Status == MembershipStatus.Expired ||
-            (m.Status == MembershipStatus.Active && m.EndDate < now));
-    }
-
-    public async Task SaveChangesAsync()
-    {
-        await _context.SaveChangesAsync();
-    }
+    public Task SaveChangesAsync() => _context.SaveChangesAsync();
 }

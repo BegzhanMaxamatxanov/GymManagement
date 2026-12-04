@@ -6,6 +6,6 @@ public class CheckIn
     public int UserId { get; set; }
     public User? User { get; set; }
     public DateTime CheckInTime { get; set; } = DateTime.UtcNow;
-    public string Status { get; set; } = "Granted"; // "Granted" or "Denied"
+    public CheckInStatus Status { get; set; } = CheckInStatus.Granted;
     public string Notes { get; set; } = string.Empty;
 }

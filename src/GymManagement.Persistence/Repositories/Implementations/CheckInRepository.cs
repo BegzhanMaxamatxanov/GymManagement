@@ -8,39 +8,28 @@ public class CheckInRepository : ICheckInRepository
 {
     private readonly AppDbContext _context;
 
-    public CheckInRepository(AppDbContext context)
-    {
-        _context = context;
-    }
+    public CheckInRepository(AppDbContext context) => _context = context;
 
-    public async Task<IEnumerable<CheckIn>> GetHistoryAsync(int? userId, int limit = 50)
-    {
-        var query = _context.CheckIns
+    public async Task<IReadOnlyList<CheckIn>> GetHistoryAsync(int? userId, int limit = 50) =>
+        await _context.CheckIns
             .AsNoTracking()
             .Include(c => c.User)
+            .Where(c => userId == null || c.UserId == userId)
             .OrderByDescending(c => c.CheckInTime)
-            .AsQueryable();
+            .Take(limit)
+            .ToListAsync();
 
-        if (userId.HasValue)
-        {
-            query = query.Where(c => c.UserId == userId.Value);
-        }
+    public Task<CheckIn?> GetLastGrantedAsync(int userId) =>
+        _context.CheckIns
+            .AsNoTracking()
+            .Where(c => c.UserId == userId && c.Status == CheckInStatus.Granted)
+            .OrderByDescending(c => c.CheckInTime)
+            .FirstOrDefaultAsync();
 
-        return await query.Take(limit).ToListAsync();
-    }
+    public async Task AddAsync(CheckIn checkIn) => await _context.CheckIns.AddAsync(checkIn);
 
-    public async Task AddAsync(CheckIn checkIn)
-    {
-        await _context.CheckIns.AddAsync(checkIn);
-    }
+    public Task<int> CountGrantedSinceAsync(DateTime sinceUtc) =>
+        _context.CheckIns.CountAsync(c => c.CheckInTime >= sinceUtc && c.Status == CheckInStatus.Granted);
 
-    public async Task<int> CountTodayGrantedAsync(DateTime startOfToday)
-    {
-        return await _context.CheckIns.CountAsync(c => c.CheckInTime >= startOfToday && c.Status == "Granted");
-    }
-
-    public async Task SaveChangesAsync()
-    {
-        await _context.SaveChangesAsync();
-    }
+    public Task SaveChangesAsync() => _context.SaveChangesAsync();
 }

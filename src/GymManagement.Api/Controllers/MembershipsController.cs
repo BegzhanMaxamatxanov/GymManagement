@@ -1,117 +1,42 @@
-using System.Security.Claims;
+using GymManagementApi.Common;
 using GymManagementApi.DTOs;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GymManagementApi.Controllers;
 
-[ApiController]
 [Route("api/memberships")]
-public class MembershipsController : ControllerBase
+[Authorize(Roles = "User,Admin")]
+public class MembershipsController : ApiController
 {
-    private readonly IMembershipService _membershipService;
+    private readonly IMembershipService _memberships;
 
-    public MembershipsController(IMembershipService membershipService)
-    {
-        _membershipService = membershipService;
-    }
-
-    private int CurrentUserId =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
-
-    private string CurrentUserRole =>
-        User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
+    public MembershipsController(IMembershipService memberships) => _memberships = memberships;
 
     [HttpGet]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<IEnumerable<MembershipDto>>> GetAll()
-    {
-        var list = await _membershipService.GetAllAsync(CurrentUserId, CurrentUserRole);
-        return Ok(list);
-    }
+    public async Task<IActionResult> GetAll([FromQuery] int page = 1, [FromQuery] int pageSize = PagedQuery.DefaultPageSize) =>
+        Paged(await _memberships.GetPageAsync(Caller, new PagedQuery(page, pageSize)));
 
     [HttpGet("{id:int}")]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<MembershipDto>> GetById(int id)
-    {
-        var result = await _membershipService.GetByIdAsync(id, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Membership not found."));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<MembershipDto>> GetById(int id) => FromResult(await _memberships.GetByIdAsync(id, Caller));
 
     [HttpPost]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<MembershipDto>> Create([FromBody] CreateMembershipDto dto)
-    {
-        var result = await _membershipService.CreateAsync(dto, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to create membership.", result.ValidationErrors));
-        }
-
-        if (result.StatusCode == StatusCodes.Status201Created && result.Data != null)
-        {
-            return CreatedAtAction(nameof(GetById), new { id = result.Data.Id }, result.Data);
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<MembershipDto>> Create(CreateMembershipDto dto) =>
+        FromResult(await _memberships.CreateAsync(dto, Caller));
 
     [HttpPut("{id:int}")]
     [Authorize(Roles = "Admin")]
-    public async Task<ActionResult<MembershipDto>> Update(int id, [FromBody] UpdateMembershipDto dto)
-    {
-        var result = await _membershipService.UpdateAsync(id, dto, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to update membership.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<MembershipDto>> Update(int id, UpdateMembershipDto dto) =>
+        FromResult(await _memberships.UpdateAsync(id, dto, Caller));
 
     [HttpDelete("{id:int}")]
     [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Delete(int id)
-    {
-        var result = await _membershipService.DeleteAsync(id, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to delete membership."));
-        }
-
-        return Ok(new { statusCode = 200, message = result.ErrorMessage ?? "Membership deleted successfully." });
-    }
+    public async Task<IActionResult> Cancel(int id) => FromMessage(await _memberships.CancelAsync(id, Caller));
 
     [HttpPost("{id:int}/freeze")]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<MembershipDto>> Freeze(int id)
-    {
-        var result = await _membershipService.FreezeAsync(id, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to freeze membership."));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<MembershipDto>> Freeze(int id) => FromResult(await _memberships.FreezeAsync(id, Caller));
 
     [HttpPost("{id:int}/unfreeze")]
-    [Authorize(Roles = "User,Admin")]
-    public async Task<ActionResult<MembershipDto>> Unfreeze(int id)
-    {
-        var result = await _membershipService.UnfreezeAsync(id, CurrentUserId, CurrentUserRole);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to unfreeze membership."));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<MembershipDto>> Unfreeze(int id) => FromResult(await _memberships.UnfreezeAsync(id, Caller));
 }

@@ -4,67 +4,70 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 APEX Gym Management System: an ASP.NET Core (.NET 10) REST API on PostgreSQL 16 with a vanilla-JS SPA served from the same process. The README, user-facing messages (validation and `ServiceResult` errors) and many code comments are in Russian; keep new user-facing text consistent with the surrounding code.
 
+Defects, their status and what is still open are tracked in `BACKLOG.md` (Russian); keep it current when fixing items.
+
 ## Commands
 
 ```bash
-# Build
+# Build (CI treats warnings as errors)
 dotnet build GymManagement.sln
 
-# Whole stack in Docker: UI http://localhost:5100, Swagger /swagger
-docker compose up -d --build
-
-# Local development: Postgres in Docker (host port 5438), API on the host at http://localhost:5144
+# Local development: Postgres in Docker (host port 5438), API on the host at http://localhost:5144, Swagger /swagger
 docker compose up -d postgres
 dotnet run --project src/GymManagement.Api
+
+# Whole stack in Docker (Production by default, needs .env, see .env.example): http://localhost:5100
+docker compose up -d --build
+
+# Integration tests: need a reachable PostgreSQL; each test database is created and dropped automatically
+TEST_DATABASE="Host=127.0.0.1;Port=5438;Username=postgres;Password=postgres" dotnet test tests/GymManagement.Tests
+# A single test
+TEST_DATABASE="..." dotnet test tests/GymManagement.Tests --filter "FullyQualifiedName~BookingTests"
+
+# Frontend syntax check (there is no build step)
+for f in src/GymManagement.Api/wwwroot/js/*.js; do node --check "$f"; done
+
+# Migrations (local tool)
+dotnet tool restore
+dotnet ef migrations add <Name> -p src/GymManagement.Persistence -s src/GymManagement.Api -o Migrations
 ```
 
-There are no test projects and no configured linter, so a clean build plus exercising the endpoints (Swagger, or `src/GymManagement.Api/GymManagementApi.http`, which targets the Docker port 5100) is the available verification.
+Development seeds demo accounts (`admin@gym.com` / `Admin123!`, `trainer@gym.com` / `Trainer123!`, `user@gym.com` / `User123!`), generates throwaway signing keys, and logs e-mails (including OTP codes) when SMTP is not configured. SMTP settings go to `dotnet user-secrets` (`EmailSmtp:Username`, `EmailSmtp:FromEmail`, `EmailSmtp:Password`), never into `appsettings*.json`.
 
-`appsettings.json` points at Postgres on 5432, `appsettings.Development.json` and `docker-compose.yml` use 5438.
-
-OTP emails need an SMTP app password in `EmailSmtp:Password`: use `dotnet user-secrets` on the API project locally, or the `EMAIL_SMTP_PASSWORD` environment variable with Docker Compose. Do not put it in `appsettings*.json`.
-
-Seeded accounts (2FA disabled): `admin@gym.com` / `Admin123!`, `trainer@gym.com` / `Trainer123!`, `user@gym.com` / `User123!`.
+Outside Development `Jwt:Key` and `Otp:Key` are mandatory (32+ characters, different), there is no demo data, and the first administrator comes from `Bootstrap:AdminEmail` / `Bootstrap:AdminPassword`.
 
 ## Architecture
 
-Projects under `src/`:
+- `src/GymManagement.Domain`: entities and enums, no dependencies.
+- `src/GymManagement.Application`: services, DTOs, FluentValidation validators, options, and the **repository interfaces**.
+- `src/GymManagement.Persistence`: `AppDbContext`, migrations, `DataSeeder`, `DatabaseInitializer`, repository implementations.
+- `src/GymManagement.Api`: controllers, `Infrastructure/` (DI registration, auth, rate limits, error handling, security headers, media storage), `wwwroot/`.
+- `tests/GymManagement.Tests`: `WebApplicationFactory` tests against real PostgreSQL, with fake e-mail sender and verifier (`ClubApp.cs`).
 
-- `GymManagement.Domain`: entities and enums, no dependencies.
-- `GymManagement.Application`: services, DTOs, FluentValidation validators, and the **repository interfaces**.
-- `GymManagement.Persistence`: `AppDbContext`, `DataSeeder`, repository implementations. References Application and Domain.
-- `GymManagement.Api`: controllers, `Program.cs` (DI, middleware, startup schema work), `wwwroot/`.
-
-**Namespaces do not match project or folder names.** Everything is rooted at `GymManagementApi`: entities are `GymManagementApi.Models`, all DTOs share the flat `GymManagementApi.DTOs`, and `AppDbContext` / `DataSeeder` sit in `GymManagementApi`.
+**Namespaces do not match project or folder names.** Everything is rooted at `GymManagementApi`: entities are `GymManagementApi.Models`, DTOs share the flat `GymManagementApi.DTOs`, and `AppDbContext` / `DataSeeder` sit in `GymManagementApi`.
 
 ### Request flow
 
-Controller → service → repository. Services return `ServiceResult<T>` for expected failures (status code, message, validation errors) rather than throwing; controllers translate a failure into `ErrorResponse`. Validators are discovered by assembly scan but invoked explicitly inside services (`ValidateAsync`). `UsersController` is an exception to the layering: it uses repositories directly and holds business logic.
+Controller (derives from `ApiController`) → service → repository. Services return `ServiceResult` / `ServiceResult<T>` for expected failures; `FromResult` / `FromMessage` turn them into responses. Lists are paged (`PagedQuery`, total in the `X-Total-Count` header). Validators are discovered by assembly scan but invoked explicitly inside services. New repositories and services are registered by hand in `Infrastructure/ServiceRegistration.cs`. The error middleware maps Postgres unique violations to 409 with messages per constraint name.
 
-New repositories and services must be registered by hand in `Program.cs`. The global exception middleware there maps Postgres unique violations (`23505`) to 409, with a special message for the `UX_SessionBookings_ActiveSlot` constraint.
+### Database
 
-### Database schema: no EF migrations
+EF Core migrations, applied at startup; a failure stops the application. Databases created before migrations existed are adopted by `DatabaseInitializer` using `LegacySchema.cs` (do not extend that script: add a migration). CI fails if the model has changes without a migration. Enums are stored as strings.
 
-Startup runs `EnsureCreatedAsync()`, which only creates the schema in an empty database, followed by a large idempotent raw SQL block in `Program.cs` that upgrades existing databases. A schema change therefore has to be made in all of:
+### Business rules that span files
 
-1. the entity in Domain,
-2. the mapping in `AppDbContext.OnModelCreating` (enums are stored as strings),
-3. the SQL block in `Program.cs` (`ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, ...).
-
-Some constraints exist only in that SQL, such as the partial unique index preventing double-booking a trainer slot. Startup migration and seeding errors are caught and logged as warnings, so the app still starts with a broken schema: check the logs after changing it.
-
-### Concurrency
-
-Money, membership, registration and OTP flows run inside `IUserRepository.ExecuteInTransactionAsync(action, shouldCommit)` (pass `r => r.IsSuccess` to roll back failed results) and lock rows with `...ForUpdateAsync` repository methods (`SELECT ... FOR UPDATE`). Repository methods guard raw SQL with `Database.IsRelational()` and fall back to LINQ for non-relational providers.
+- Money, membership, booking, registration and OTP flows run inside `IUserRepository.ExecuteInTransactionAsync(action, shouldCommit)` and lock rows with `...ForUpdateAsync` methods.
+- `Payment` is the revenue record (wallet, reception, refunds); `WalletTransaction` only tracks wallet movement. Membership pricing, queueing and refunds go through `MembershipLedger`.
+- Wallets are topped up only by an administrator; there is no online payment.
+- Bookings use `DateOnly` / `TimeOnly` in the club's time zone (`IClubClock`, `Club` options); sessions require a membership; double booking is also prevented by partial unique indexes.
+- Cancelling bookings as a side effect (blocking, role change, trainer archive) goes through `BookingCancellation`, which also notifies.
+- Trainers are archived, not deleted. Accounts are anonymised, not deleted (`AccountCleanupService`).
+- Security-relevant actions are written with `IAuditService.StageAsync` inside the same transaction.
 
 ### Auth
 
-JWT bearer with roles `User`, `Trainer`, `Admin`. Registration is a three-step email OTP flow (start → verify email → complete), and login can require a second OTP step; `AuthService` owns both. `EmailVerificationService` performs live DNS MX and SMTP mailbox checks, so registration depends on outbound network access and rejects reserved or disposable domains such as `example.com` and `test.com`. Trainer accounts come from staff invite codes, admin creation, or a trainer request an admin approves; a `Trainer` profile card is linked to its account through the nullable `Trainer.UserId`.
-
-### Dates and time
-
-`Program.cs` enables `Npgsql.EnableLegacyTimestampBehavior`. Booking `SessionDate` and `TimeSlot` are strings (`yyyy-MM-dd`, `HH:mm`).
+JWT in the HttpOnly `apex_auth` cookie (a Bearer header also works), roles `User`, `Trainer`, `Admin`. Tokens are revoked via `User.RevokeTokens()`. Registration is a three-step e-mail OTP flow (`RegistrationService`); `AuthService` handles sign-in with optional second factor, lockout, password reset and profile changes. Auth endpoints are rate limited per IP (`RateLimits:AuthPerMinute`).
 
 ### Frontend
 
-The entire SPA (markup, CSS and JS) is the single file `src/GymManagement.Api/wwwroot/index.html`, over 15,000 lines: search it rather than reading it whole. There is no frontend build step. API calls mostly go through its `api(path, method, data)` helper. Enums are serialized as strings. `MediaController` writes uploaded images to `wwwroot/uploads/`.
+No build step: `wwwroot/index.html` (markup), `css/app.css`, `js/i18n.js` (ru/en dictionaries; every `data-i18n` key must exist in both), `js/features.js` and `js/app.js` (global-scope scripts, inline `onclick` handlers). `app.js` is large: search it rather than reading it whole. API calls go through `api(path, method, data)`; `apiPage` also returns the total. The CSP in `Infrastructure/SecurityHeaders.cs` limits external hosts. Do not hardcode figures the server does not provide (prices, hours, ratings, counts): club settings come from `/api/club` and `/api/tariffs`. `MediaController` writes uploads to `wwwroot/uploads/` (a Docker volume).

@@ -1,3 +1,4 @@
+using GymManagementApi.Common;
 using GymManagementApi.Models;
 using GymManagementApi.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -8,146 +9,111 @@ public class UserRepository : IUserRepository
 {
     private readonly AppDbContext _context;
 
-    public UserRepository(AppDbContext context)
-    {
-        _context = context;
-    }
+    public UserRepository(AppDbContext context) => _context = context;
 
-    public async Task<User?> GetByIdAsync(int id)
-    {
-        return await _context.Users.FindAsync(id);
-    }
+    public async Task<User?> GetByIdAsync(int id) => await _context.Users.FindAsync(id);
 
-    public async Task<List<User>> GetAllWithDetailsAsync()
+    public Task<User?> GetByIdForUpdateAsync(int id) =>
+        RefreshAsync(_context.Users.FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"Id\" = {id} FOR UPDATE"));
+
+    public Task<PagedList<User>> GetPageWithDetailsAsync(string? search, UserRole? role, PagedQuery page)
     {
-        return await _context.Users
+        var query = _context.Users
             .AsNoTracking()
+            .AsSplitQuery()
             .Include(u => u.Memberships)
             .Include(u => u.SessionBookings)
-            .OrderBy(u => u.Id)
-            .ToListAsync();
-    }
+            .Where(u => u.DeletedAt == null);
 
-    public async Task<User?> GetByIdForUpdateAsync(int id)
-    {
-        if (_context.Database.IsRelational())
+        if (role is { } r) query = query.Where(u => u.Role == r);
+
+        if (!string.IsNullOrWhiteSpace(search))
         {
-            return await _context.Users
-                .FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"Id\" = {id} FOR UPDATE")
-                .FirstOrDefaultAsync();
+            var q = search.Trim().ToLower();
+            query = query.Where(u => u.Name.ToLower().Contains(q) || u.Email.ToLower().Contains(q)
+                || (u.PhoneNumber != null && u.PhoneNumber.Contains(q)));
         }
 
-        return await _context.Users.FindAsync(id);
+        return query.OrderBy(u => u.Id).ToPagedListAsync(page);
     }
 
     public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<Task<TResult>> action, Func<TResult, bool>? shouldCommit = null)
     {
-        if (!_context.Database.IsRelational())
-        {
-            return await action();
-        }
-
         await using var tx = await _context.Database.BeginTransactionAsync();
-        try
+        var result = await action();
+        if (shouldCommit == null || shouldCommit(result))
         {
-            var result = await action();
-            if (shouldCommit == null || shouldCommit(result))
-            {
-                await tx.CommitAsync();
-            }
-            else
-            {
-                await tx.RollbackAsync();
-            }
-            return result;
+            await tx.CommitAsync();
         }
-        catch
+        else
         {
             await tx.RollbackAsync();
-            throw;
-        }
-    }
-
-    public async Task<User?> GetByEmailAsync(string email)
-    {
-        var normalized = email.Trim().ToLowerInvariant();
-        return await _context.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == normalized);
-    }
-
-    public async Task<User?> GetByEmailForUpdateAsync(string email)
-    {
-        var normalized = email.Trim().ToLowerInvariant();
-        if (_context.Database.IsRelational())
-        {
-            return await _context.Users
-                .FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE LOWER(\"Email\") = {normalized} FOR UPDATE")
-                .FirstOrDefaultAsync();
+            _context.ChangeTracker.Clear();
         }
 
-        return await _context.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == normalized);
+        return result;
+    }
+
+    public Task<User?> GetByEmailAsync(string email)
+    {
+        var normalized = email.Trim().ToLowerInvariant();
+        return _context.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == normalized);
+    }
+
+    public Task<User?> GetByEmailForUpdateAsync(string email)
+    {
+        var normalized = email.Trim().ToLowerInvariant();
+        return RefreshAsync(_context.Users.FromSqlInterpolated(
+            $"SELECT * FROM \"Users\" WHERE LOWER(\"Email\") = {normalized} FOR UPDATE"));
     }
 
     public async Task<User?> GetByRegistrationTokenForUpdateAsync(string registrationToken)
     {
         if (string.IsNullOrWhiteSpace(registrationToken)) return null;
-        if (_context.Database.IsRelational())
-        {
-            return await _context.Users
-                .FromSqlInterpolated($"SELECT * FROM \"Users\" WHERE \"RegistrationToken\" = {registrationToken} FOR UPDATE")
-                .FirstOrDefaultAsync();
-        }
-
-        return await _context.Users.FirstOrDefaultAsync(u => u.RegistrationToken == registrationToken);
+        return await RefreshAsync(_context.Users.FromSqlInterpolated(
+            $"SELECT * FROM \"Users\" WHERE \"RegistrationToken\" = {registrationToken} FOR UPDATE"));
     }
 
-    public async Task<bool> EmailExistsAsync(string email)
-    {
-        var normalized = email.Trim().ToLowerInvariant();
-        return await _context.Users.AnyAsync(u => u.Email.ToLower() == normalized);
-    }
+    public Task<User?> GetByGatePassAsync(string code, DateTime now) =>
+        _context.Users.FirstOrDefaultAsync(u => u.GatePassCode == code && u.GatePassExpiresAt > now);
 
-    public async Task<bool> PhoneExistsAsync(string normalizedPhone)
-    {
-        return await _context.Users.AnyAsync(u => u.PhoneNumber != null && u.PhoneNumber == normalizedPhone);
-    }
+    public Task<bool> PhoneExistsAsync(string normalizedPhone, int? excludeUserId = null) =>
+        _context.Users.AnyAsync(u => u.PhoneNumber == normalizedPhone && (excludeUserId == null || u.Id != excludeUserId));
 
     public async Task DeleteStalePendingUsersAsync(DateTime createdBeforeUtc)
     {
         var stale = await _context.Users
             .Where(u => !u.IsRegistrationCompleted && u.CreatedAt < createdBeforeUtc)
             .ToListAsync();
-        if (stale.Count > 0)
+        if (stale.Count == 0) return;
+
+        var staleIds = stale.Select(u => u.Id).ToList();
+        var staleOtps = await _context.EmailOtps
+            .Where(o => o.TargetUserId != null && staleIds.Contains(o.TargetUserId.Value))
+            .ToListAsync();
+        _context.EmailOtps.RemoveRange(staleOtps);
+        _context.Users.RemoveRange(stale);
+    }
+
+    public async Task AddAsync(User user) => await _context.Users.AddAsync(user);
+
+    public Task<int> CountByRoleAsync(UserRole role) =>
+        _context.Users.CountAsync(u => u.Role == role && u.DeletedAt == null);
+
+    public Task SaveChangesAsync() => _context.SaveChangesAsync();
+
+    /// <summary>
+    /// A row lock is useless if EF hands back an instance cached before the lock was taken,
+    /// so an already tracked, unmodified entity is reloaded.
+    /// </summary>
+    private async Task<User?> RefreshAsync(IQueryable<User> lockingQuery)
+    {
+        var user = await lockingQuery.FirstOrDefaultAsync();
+        if (user != null && _context.Entry(user).State == EntityState.Unchanged)
         {
-            var staleIds = stale.Select(u => u.Id).ToList();
-            var staleOtps = await _context.PhoneOtpCodes
-                .Where(o => o.TargetUserId.HasValue && staleIds.Contains(o.TargetUserId.Value))
-                .ToListAsync();
-            if (staleOtps.Count > 0)
-            {
-                _context.PhoneOtpCodes.RemoveRange(staleOtps);
-            }
-            _context.Users.RemoveRange(stale);
+            await _context.Entry(user).ReloadAsync();
         }
-    }
 
-    public async Task AddAsync(User user)
-    {
-        await _context.Users.AddAsync(user);
-    }
-
-    public Task UpdateAsync(User user)
-    {
-        _context.Users.Update(user);
-        return Task.CompletedTask;
-    }
-
-    public async Task<int> CountByRoleAsync(UserRole role)
-    {
-        return await _context.Users.CountAsync(u => u.Role == role);
-    }
-
-    public async Task SaveChangesAsync()
-    {
-        await _context.SaveChangesAsync();
+        return user;
     }
 }
