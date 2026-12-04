@@ -1,3 +1,4 @@
+using GymManagementApi.Common;
 using GymManagementApi.Models;
 using GymManagementApi.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -8,12 +9,9 @@ public class ExerciseRepository : IExerciseRepository
 {
     private readonly AppDbContext _context;
 
-    public ExerciseRepository(AppDbContext context)
-    {
-        _context = context;
-    }
+    public ExerciseRepository(AppDbContext context) => _context = context;
 
-    public async Task<IEnumerable<Exercise>> GetAllAsync(string? muscleGroup, string? search)
+    public Task<PagedList<Exercise>> GetPageAsync(string? muscleGroup, string? search, PagedQuery page)
     {
         var query = _context.Exercises.AsNoTracking().AsQueryable();
 
@@ -29,42 +27,29 @@ public class ExerciseRepository : IExerciseRepository
             query = query.Where(e => e.Name.ToLower().Contains(s) || e.Description.ToLower().Contains(s));
         }
 
-        return await query.ToListAsync();
+        return query.OrderBy(e => e.Id).ToPagedListAsync(page);
     }
 
-    public async Task<Exercise?> GetByIdAsync(int id)
-    {
-        return await _context.Exercises.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id);
-    }
+    public Task<Exercise?> GetByIdAsync(int id) =>
+        _context.Exercises.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id);
 
-    public async Task<Exercise?> GetByIdTrackingAsync(int id)
-    {
-        return await _context.Exercises.FirstOrDefaultAsync(e => e.Id == id);
-    }
+    public Task<Exercise?> GetByIdTrackingAsync(int id) =>
+        _context.Exercises.FirstOrDefaultAsync(e => e.Id == id);
 
-    public async Task<Exercise?> GetByIdWithWorkoutExercisesAsync(int id)
-    {
-        return await _context.Exercises
-            .Include(e => e.WorkoutExercises)
-            .FirstOrDefaultAsync(e => e.Id == id);
-    }
+    public Task<Exercise?> GetByIdWithWorkoutExercisesAsync(int id) =>
+        _context.Exercises.Include(e => e.WorkoutExercises).FirstOrDefaultAsync(e => e.Id == id);
 
-    public async Task<int> CountByIdsAsync(IEnumerable<int> ids)
+    public Task<int> CountByIdsAsync(IEnumerable<int> ids)
     {
         var idList = ids.Distinct().ToList();
-        return await _context.Exercises.CountAsync(e => idList.Contains(e.Id));
+        return _context.Exercises.CountAsync(e => idList.Contains(e.Id));
     }
 
-    public async Task AddAsync(Exercise exercise)
-    {
-        await _context.Exercises.AddAsync(exercise);
-    }
+    public async Task<bool> IsImageUsedAsync(string imageUrl) =>
+        await _context.Exercises.AnyAsync(e => e.ImageUrl == imageUrl)
+        || await _context.Trainers.AnyAsync(t => t.ImageUrl == imageUrl);
 
-    public Task UpdateAsync(Exercise exercise)
-    {
-        _context.Exercises.Update(exercise);
-        return Task.CompletedTask;
-    }
+    public async Task AddAsync(Exercise exercise) => await _context.Exercises.AddAsync(exercise);
 
     public Task DeleteAsync(Exercise exercise)
     {
@@ -72,18 +57,7 @@ public class ExerciseRepository : IExerciseRepository
         return Task.CompletedTask;
     }
 
-    public async Task<bool> ExistsAsync(int id)
-    {
-        return await _context.Exercises.AnyAsync(e => e.Id == id);
-    }
+    public Task<int> CountAsync() => _context.Exercises.CountAsync();
 
-    public async Task<int> CountAsync()
-    {
-        return await _context.Exercises.CountAsync();
-    }
-
-    public async Task SaveChangesAsync()
-    {
-        await _context.SaveChangesAsync();
-    }
+    public Task SaveChangesAsync() => _context.SaveChangesAsync();
 }

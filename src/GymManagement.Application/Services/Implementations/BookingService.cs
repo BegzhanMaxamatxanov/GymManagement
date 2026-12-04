@@ -1,434 +1,360 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using FluentValidation;
+using GymManagementApi.Common;
 using GymManagementApi.DTOs;
 using GymManagementApi.Models;
+using GymManagementApi.Options;
 using GymManagementApi.Repositories.Interfaces;
+using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Options;
 
 namespace GymManagementApi.Services.Implementations;
 
 public class BookingService : IBookingService
 {
-    private readonly IBookingRepository _bookingRepository;
-    private readonly IUserRepository _userRepository;
-    private readonly ITrainerRepository _trainerRepository;
+    private const string DateFormat = "yyyy-MM-dd";
+    private const string TimeFormat = "HH:mm";
+    private const string SlotTaken = "Это время у выбранного тренера уже занято. Выберите другой слот.";
+    private const string ClientBusy = "У клиента уже есть активная запись на эту дату и время.";
+
+    private readonly IBookingRepository _bookings;
+    private readonly IUserRepository _users;
+    private readonly ITrainerRepository _trainers;
+    private readonly IMembershipRepository _memberships;
+    private readonly INotificationService _notifications;
+    private readonly IAuditService _audit;
+    private readonly IClubClock _clock;
+    private readonly ClubOptions _club;
     private readonly IValidator<CreateBookingDto> _createValidator;
+    private readonly IValidator<RescheduleBookingDto> _rescheduleValidator;
 
     public BookingService(
-        IBookingRepository bookingRepository,
-        IUserRepository userRepository,
-        ITrainerRepository trainerRepository,
-        IValidator<CreateBookingDto> createValidator)
+        IBookingRepository bookings, IUserRepository users, ITrainerRepository trainers,
+        IMembershipRepository memberships, INotificationService notifications, IAuditService audit,
+        IClubClock clock, IOptions<ClubOptions> club, IValidator<CreateBookingDto> createValidator,
+        IValidator<RescheduleBookingDto> rescheduleValidator)
     {
-        _bookingRepository = bookingRepository;
-        _userRepository = userRepository;
-        _trainerRepository = trainerRepository;
+        _bookings = bookings;
+        _users = users;
+        _trainers = trainers;
+        _memberships = memberships;
+        _notifications = notifications;
+        _audit = audit;
+        _clock = clock;
+        _club = club.Value;
         _createValidator = createValidator;
+        _rescheduleValidator = rescheduleValidator;
     }
 
-    public async Task<IEnumerable<BookingDto>> GetAllAsync(
-        int currentUserId,
-        string currentUserRole,
-        string? status = null,
-        int? trainerId = null,
-        string? date = null,
-        string? search = null,
-        string? scope = null)
+    public async Task<PagedList<BookingDto>> GetPageAsync(CurrentUser caller, BookingQuery query, PagedQuery page)
     {
-        int? filterUserId = null;
-        int? filterTrainerId = null;
+        await CancelStaleAsync();
 
-        if (currentUserRole == nameof(UserRole.User))
+        int? userId = caller.IsClient ? caller.Id : null;
+        int? trainerId = caller.IsAdmin && query.TrainerId > 0 ? query.TrainerId : null;
+        if (caller.IsTrainer)
         {
-            filterUserId = currentUserId;
-        }
-        else if (currentUserRole == nameof(UserRole.Trainer))
-        {
-            var linkedTrainer = await ResolveTrainerForUserAsync(currentUserId);
-            if (linkedTrainer == null)
-            {
-                return Array.Empty<BookingDto>();
-            }
-
-            filterTrainerId = linkedTrainer.Id;
-        }
-        else if (trainerId.HasValue && trainerId.Value > 0)
-        {
-            filterTrainerId = trainerId.Value;
+            var card = await _trainers.GetByUserIdAsync(caller.Id);
+            if (card == null) return new PagedList<BookingDto>(Array.Empty<BookingDto>(), 0);
+            trainerId = card.Id;
         }
 
-        var bookings = await _bookingRepository.GetAllAsync(filterUserId, filterTrainerId);
-        var filtered = ApplyFilters(bookings, status, date, search);
+        BookingStatus? status = Enum.TryParse<BookingStatus>(query.Status, true, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed
+            : null;
+        var today = _clock.Today;
+        DateOnly? from = null, to = null;
+        switch (query.Date?.Trim().ToLowerInvariant())
+        {
+            case "today": from = to = today; break;
+            case "tomorrow": from = to = today.AddDays(1); break;
+            case "week": from = today; to = today.AddDays(7); break;
+            default:
+                if (TryDate(query.Date, out var day)) from = to = day;
+                break;
+        }
 
-        return filtered
-            .OrderByDescending(b => b.SessionDate, StringComparer.Ordinal)
-            .ThenBy(b => b.TimeSlot, StringComparer.Ordinal)
-            .ThenByDescending(b => b.Id)
-            .Select(MapToDto);
+        var result = await _bookings.GetPageAsync(new BookingFilter(userId, trainerId, status, from, to, query.Search), page);
+        return result.Map(ToDto);
     }
 
     public async Task<List<string>> GetBookedSlotsAsync(int trainerId, string sessionDate)
     {
-        if (trainerId <= 0 || string.IsNullOrWhiteSpace(sessionDate))
-        {
-            return new List<string>();
-        }
-
-        return await _bookingRepository.GetBookedSlotsAsync(trainerId, sessionDate.Trim());
+        if (trainerId <= 0 || !TryDate(sessionDate, out var date)) return new List<string>();
+        await CancelStaleAsync();
+        return (await _bookings.GetBookedSlotsAsync(trainerId, date))
+            .OrderBy(t => t)
+            .Select(t => t.ToString(TimeFormat, CultureInfo.InvariantCulture))
+            .ToList();
     }
 
-    public async Task<ServiceResult<BookingDto>> CreateAsync(CreateBookingDto dto, int currentUserId, string currentUserRole)
+    public async Task<ServiceResult<BookingDto>> CreateAsync(CreateBookingDto dto, CurrentUser caller)
     {
-        int targetUserId = currentUserId;
-        if (currentUserRole == nameof(UserRole.Admin))
+        if (caller.IsTrainer) return ServiceResult<BookingDto>.Failure("Запись на тренировки доступна только клиентам клуба.");
+        if (caller.IsAdmin && (dto.UserId is not > 0 || dto.UserId == caller.Id))
         {
-            if (!dto.UserId.HasValue || dto.UserId.Value <= 0 || dto.UserId.Value == currentUserId)
+            return ServiceResult<BookingDto>.Failure("Выберите клиента, которого нужно записать.");
+        }
+        if (await _createValidator.CheckAsync<CreateBookingDto, BookingDto>(dto) is { } invalid) return invalid;
+
+        var clientId = caller.IsAdmin ? dto.UserId!.Value : caller.Id;
+        var schedule = ParseSchedule(dto.SessionDate, dto.TimeSlot);
+        if (!schedule.IsSuccess) return schedule.As<BookingDto>();
+        var (date, time) = schedule.Data;
+
+        await CancelStaleAsync();
+        var mails = new List<(User? To, string Title, string Text)>();
+
+        var result = await _users.ExecuteInTransactionAsync(async () =>
+        {
+            var client = await _users.GetByIdForUpdateAsync(clientId);
+            if (client == null || client.DeletedAt != null) return ServiceResult<BookingDto>.NotFound("Клиент не найден.");
+            if (client.Role != UserRole.User) return ServiceResult<BookingDto>.Failure("Записать на тренировку можно только клиента клуба.");
+            if (client.IsBlocked) return ServiceResult<BookingDto>.Forbidden("Аккаунт клиента заблокирован.");
+
+            var trainer = await _trainers.GetByIdAsync(dto.TrainerId);
+            if (trainer == null || trainer.IsArchived) return ServiceResult<BookingDto>.NotFound("Тренер не найден.");
+
+            if (await CheckSlotAsync(client.Id, trainer.Id, date, time, null) is { } problem) return problem;
+
+            var booking = new SessionBooking
             {
-                return ServiceResult<BookingDto>.Failure(
-                    "Администратор управляет расписанием клуба и не может создавать персональные записи для себя. Для записи используйте аккаунт клиента.",
-                    StatusCodes.Status400BadRequest);
-            }
-
-            targetUserId = dto.UserId.Value;
-        }
-        else if (currentUserRole == nameof(UserRole.Trainer))
-        {
-            var selfTrainer = await _trainerRepository.GetByIdAsync(dto.TrainerId);
-            var trainerUser = await _userRepository.GetByIdAsync(currentUserId);
-            if (selfTrainer != null && trainerUser != null &&
-                ((selfTrainer.UserId.HasValue && selfTrainer.UserId.Value == currentUserId) ||
-                 (!string.IsNullOrWhiteSpace(trainerUser.Name) && !string.IsNullOrWhiteSpace(selfTrainer.Name) &&
-                  selfTrainer.Name.Trim().Equals(trainerUser.Name.Trim(), StringComparison.OrdinalIgnoreCase))))
-            {
-                return ServiceResult<BookingDto>.Failure(
-                    "Вы являетесь тренером и не можете записаться на тренировку к самому себе.",
-                    StatusCodes.Status400BadRequest);
-            }
-
-            return ServiceResult<BookingDto>.Failure(
-                "Запись на персональные тренировки доступна только клиентам клуба.",
-                StatusCodes.Status400BadRequest);
-        }
-
-        var validation = await _createValidator.ValidateAsync(dto);
-        if (!validation.IsValid)
-        {
-            return ServiceResult<BookingDto>.Failure(
-                validation.Errors[0].ErrorMessage,
-                StatusCodes.Status400BadRequest,
-                validation.ToDictionary());
-        }
-
-        var user = await _userRepository.GetByIdAsync(targetUserId);
-        if (user == null)
-        {
-            return ServiceResult<BookingDto>.Failure("Пользователь не найден.", StatusCodes.Status404NotFound);
-        }
-
-        if (user.Role != UserRole.User)
-        {
-            return ServiceResult<BookingDto>.Failure(
-                "Записать на тренировку можно только клиента клуба.",
-                StatusCodes.Status400BadRequest);
-        }
-
-        var trainer = await _trainerRepository.GetByIdAsync(dto.TrainerId);
-        if (trainer == null)
-        {
-            return ServiceResult<BookingDto>.Failure($"Тренер с ID '{dto.TrainerId}' не найден.", StatusCodes.Status404NotFound);
-        }
-
-        var cleanDate = dto.SessionDate.Trim();
-        var cleanSlot = dto.TimeSlot.Trim();
-
-        if (await _bookingRepository.HasActiveSlotConflictAsync(dto.TrainerId, cleanDate, cleanSlot))
-        {
-            return ServiceResult<BookingDto>.Failure(
-                "Это время у выбранного тренера уже занято. Выберите другой слот.",
-                StatusCodes.Status409Conflict);
-        }
-
-        if (await _bookingRepository.HasUserSlotConflictAsync(targetUserId, cleanDate, cleanSlot))
-        {
-            return ServiceResult<BookingDto>.Failure(
-                "У клиента уже есть активная запись на эту дату и время.",
-                StatusCodes.Status409Conflict);
-        }
-
-        var booking = new SessionBooking
-        {
-            UserId = targetUserId,
-            TrainerId = dto.TrainerId,
-            SessionDate = cleanDate,
-            TimeSlot = cleanSlot,
-            SessionType = string.IsNullOrWhiteSpace(dto.SessionType) ? "1on1" : dto.SessionType.Trim(),
-            Status = BookingStatus.Pending,
-            Notes = (dto.Notes ?? string.Empty).Trim(),
-            CreatedAt = DateTime.UtcNow
-        };
-
-        await _bookingRepository.AddAsync(booking);
-        await _bookingRepository.SaveChangesAsync();
-
-        var fresh = await _bookingRepository.GetByIdAsync(booking.Id);
-        return ServiceResult<BookingDto>.Success(MapToDto(fresh!), StatusCodes.Status201Created);
-    }
-
-    public async Task<ServiceResult<BookingDto>> UpdateStatusAsync(
-        int id,
-        UpdateBookingStatusDto dto,
-        int currentUserId,
-        string currentUserRole)
-    {
-        if (!Enum.IsDefined(typeof(BookingStatus), dto.Status))
-        {
-            return ServiceResult<BookingDto>.Failure("Некорректный статус записи.", StatusCodes.Status400BadRequest);
-        }
-
-        var booking = await _bookingRepository.GetByIdTrackingAsync(id);
-        if (booking == null)
-        {
-            return ServiceResult<BookingDto>.Failure($"Запись с ID '{id}' не найдена.", StatusCodes.Status404NotFound);
-        }
-
-        if (currentUserRole == nameof(UserRole.User))
-        {
-            if (booking.UserId != currentUserId)
-            {
-                return ServiceResult<BookingDto>.Failure("Вы не можете изменять чужую запись.", StatusCodes.Status403Forbidden);
-            }
-
-            if (dto.Status != BookingStatus.Cancelled)
-            {
-                return ServiceResult<BookingDto>.Failure("Клиент может только отменить свою запись.", StatusCodes.Status403Forbidden);
-            }
-        }
-        else if (currentUserRole == nameof(UserRole.Trainer))
-        {
-            var linkedTrainer = await ResolveTrainerForUserAsync(currentUserId);
-            if (linkedTrainer == null || booking.TrainerId != linkedTrainer.Id)
-            {
-                return ServiceResult<BookingDto>.Failure("Вы можете управлять записями только своих клиентов.", StatusCodes.Status403Forbidden);
-            }
-        }
-        else if (currentUserRole != nameof(UserRole.Admin))
-        {
-            return ServiceResult<BookingDto>.Failure("Недостаточно прав для изменения статуса записи.", StatusCodes.Status403Forbidden);
-        }
-
-        if (booking.Status == BookingStatus.Completed && dto.Status != BookingStatus.Completed && currentUserRole != nameof(UserRole.Admin))
-        {
-            return ServiceResult<BookingDto>.Failure("Завершённую тренировку нельзя изменить или отменить.", StatusCodes.Status400BadRequest);
-        }
-
-        if (currentUserRole == nameof(UserRole.User) && booking.Status == BookingStatus.Cancelled)
-        {
-            return ServiceResult<BookingDto>.Failure("Запись уже отменена.", StatusCodes.Status400BadRequest);
-        }
-
-        if (booking.Status == BookingStatus.Cancelled && dto.Status == BookingStatus.Completed)
-        {
-            return ServiceResult<BookingDto>.Failure("Нельзя завершить отменённую запись.", StatusCodes.Status400BadRequest);
-        }
-
-        if (booking.Status == BookingStatus.Cancelled &&
-            (dto.Status == BookingStatus.Pending || dto.Status == BookingStatus.Confirmed))
-        {
-            var hasConflict = await _bookingRepository.HasActiveSlotConflictAsync(
-                booking.TrainerId,
-                booking.SessionDate,
-                booking.TimeSlot,
-                booking.Id);
-            if (hasConflict)
-            {
-                return ServiceResult<BookingDto>.Failure(
-                    "Невозможно восстановить запись: выбранное время уже занято.",
-                    StatusCodes.Status409Conflict);
-            }
-
-            if (await _bookingRepository.HasUserSlotConflictAsync(booking.UserId, booking.SessionDate, booking.TimeSlot, booking.Id))
-            {
-                return ServiceResult<BookingDto>.Failure(
-                    "У клиента уже есть активная запись на эту дату и время.",
-                    StatusCodes.Status409Conflict);
-            }
-        }
-
-        booking.Status = dto.Status;
-        if (dto.Status == BookingStatus.Cancelled && !string.IsNullOrWhiteSpace(dto.Reason))
-        {
-            var cleanReason = dto.Reason.Trim();
-            if (cleanReason.Length > 250) cleanReason = cleanReason[..250];
-            var reasonPrefix = $"Причина отмены: {cleanReason}";
-            booking.Notes = string.IsNullOrWhiteSpace(booking.Notes)
-                ? reasonPrefix
-                : $"{booking.Notes} | {reasonPrefix}";
-        }
-
-        await _bookingRepository.SaveChangesAsync();
-
-        return ServiceResult<BookingDto>.Success(MapToDto(booking));
-    }
-
-    public async Task<ServiceResult<BookingDto>> RescheduleAsync(
-        int id,
-        RescheduleBookingDto dto,
-        int currentUserId,
-        string currentUserRole)
-    {
-        var cleanDate = (dto.SessionDate ?? string.Empty).Trim();
-        var cleanSlot = (dto.TimeSlot ?? string.Empty).Trim();
-
-        if (!Regex.IsMatch(cleanDate, @"^\d{4}-\d{2}-\d{2}$") ||
-            !DateOnly.TryParseExact(cleanDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate) ||
-            parsedDate < DateOnly.FromDateTime(DateTime.UtcNow))
-        {
-            return ServiceResult<BookingDto>.Failure("Укажите корректную дату (сегодня или позже).", StatusCodes.Status400BadRequest);
-        }
-
-        if (!Regex.IsMatch(cleanSlot, @"^([01]\d|2[0-3]):[0-5]\d$"))
-        {
-            return ServiceResult<BookingDto>.Failure("Время должно быть в формате HH:MM.", StatusCodes.Status400BadRequest);
-        }
-
-        var booking = await _bookingRepository.GetByIdTrackingAsync(id);
-        if (booking == null)
-        {
-            return ServiceResult<BookingDto>.Failure($"Запись с ID '{id}' не найдена.", StatusCodes.Status404NotFound);
-        }
-
-        if (currentUserRole == nameof(UserRole.User))
-        {
-            if (booking.UserId != currentUserId)
-            {
-                return ServiceResult<BookingDto>.Failure("Вы не можете переносить чужую запись.", StatusCodes.Status403Forbidden);
-            }
-        }
-        else if (currentUserRole == nameof(UserRole.Trainer))
-        {
-            var linkedTrainer = await ResolveTrainerForUserAsync(currentUserId);
-            if (linkedTrainer == null || booking.TrainerId != linkedTrainer.Id)
-            {
-                return ServiceResult<BookingDto>.Failure("Вы можете переносить записи только своих клиентов.", StatusCodes.Status403Forbidden);
-            }
-        }
-        else if (currentUserRole != nameof(UserRole.Admin))
-        {
-            return ServiceResult<BookingDto>.Failure("Недостаточно прав для переноса записи.", StatusCodes.Status403Forbidden);
-        }
-
-        if (booking.Status == BookingStatus.Completed || booking.Status == BookingStatus.Cancelled)
-        {
-            return ServiceResult<BookingDto>.Failure("Перенести можно только активную или ожидающую запись.", StatusCodes.Status400BadRequest);
-        }
-
-        if (await _bookingRepository.HasActiveSlotConflictAsync(booking.TrainerId, cleanDate, cleanSlot, booking.Id))
-        {
-            return ServiceResult<BookingDto>.Failure(
-                "Это время у выбранного тренера уже занято. Выберите другой слот.",
-                StatusCodes.Status409Conflict);
-        }
-
-        if (await _bookingRepository.HasUserSlotConflictAsync(booking.UserId, cleanDate, cleanSlot, booking.Id))
-        {
-            return ServiceResult<BookingDto>.Failure(
-                "У клиента уже есть активная запись на эту дату и время.",
-                StatusCodes.Status409Conflict);
-        }
-
-        booking.SessionDate = cleanDate;
-        booking.TimeSlot = cleanSlot;
-        if (dto.Notes != null)
-        {
-            booking.Notes = dto.Notes.Trim();
-        }
-        if (currentUserRole == nameof(UserRole.User) && booking.Status == BookingStatus.Confirmed)
-        {
-            booking.Status = BookingStatus.Pending;
-        }
-
-        await _bookingRepository.SaveChangesAsync();
-
-        return ServiceResult<BookingDto>.Success(MapToDto(booking));
-    }
-
-    public async Task<ServiceResult> DeleteAsync(int id, int currentUserId, string currentUserRole)
-    {
-        var booking = await _bookingRepository.GetByIdTrackingAsync(id);
-        if (booking == null)
-        {
-            return ServiceResult.Failure($"Запись с ID '{id}' не найдена.", StatusCodes.Status404NotFound);
-        }
-
-        if (currentUserRole != nameof(UserRole.Admin))
-        {
-            return ServiceResult.Failure("Удалять записи может только администратор.", StatusCodes.Status403Forbidden);
-        }
-
-        await _bookingRepository.DeleteAsync(booking);
-        await _bookingRepository.SaveChangesAsync();
-
-        return ServiceResult.Ok("Запись удалена.");
-    }
-
-    private async Task<Trainer?> ResolveTrainerForUserAsync(int currentUserId)
-    {
-        var byUserId = await _trainerRepository.GetByUserIdAsync(currentUserId);
-        if (byUserId != null) return byUserId;
-
-        var user = await _userRepository.GetByIdAsync(currentUserId);
-        if (user == null || string.IsNullOrWhiteSpace(user.Name)) return null;
-
-        return await _trainerRepository.GetByNameAsync(user.Name);
-    }
-
-    private static IEnumerable<SessionBooking> ApplyFilters(
-        IEnumerable<SessionBooking> items,
-        string? status,
-        string? date,
-        string? search)
-    {
-        var result = items;
-
-        if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
-        {
-            var s = status.Trim();
-            result = result.Where(b => string.Equals(b.Status.ToString(), s, StringComparison.OrdinalIgnoreCase));
-        }
-
-        if (!string.IsNullOrWhiteSpace(date) && !string.Equals(date, "all", StringComparison.OrdinalIgnoreCase))
-        {
-            var d = date.Trim().ToLowerInvariant();
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            result = d switch
-            {
-                "today" => result.Where(b => b.SessionDate == today.ToString("yyyy-MM-dd")),
-                "tomorrow" => result.Where(b => b.SessionDate == today.AddDays(1).ToString("yyyy-MM-dd")),
-                "week" => result.Where(b =>
-                    DateOnly.TryParseExact(b.SessionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
-                    && parsed >= today && parsed <= today.AddDays(7)),
-                _ => result.Where(b => b.SessionDate == date.Trim())
+                UserId = client.Id,
+                TrainerId = trainer.Id,
+                SessionDate = date,
+                TimeSlot = time,
+                SessionType = string.IsNullOrWhiteSpace(dto.SessionType) ? "1on1" : dto.SessionType.Trim(),
+                Status = BookingStatus.Pending,
+                Notes = (dto.Notes ?? string.Empty).Trim(),
+                CreatedAt = _clock.UtcNow
             };
-        }
+            await _bookings.AddAsync(booking);
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var q = search.Trim().ToLowerInvariant();
-            result = result.Where(b =>
-                (b.User?.Name?.ToLowerInvariant().Contains(q) ?? false) ||
-                (b.User?.Email?.ToLowerInvariant().Contains(q) ?? false) ||
-                (b.Trainer?.Name?.ToLowerInvariant().Contains(q) ?? false) ||
-                b.Notes.ToLowerInvariant().Contains(q) ||
-                b.SessionType.ToLowerInvariant().Contains(q) ||
-                b.TimeSlot.ToLowerInvariant().Contains(q));
-        }
+            var when = BookingMessages.When(booking);
+            await NotifyAsync(mails, trainer.UserId, "новая запись", $"{client.Name} записался(-ась) на {when}. Подтвердите запись.");
+            if (caller.IsAdmin) await NotifyAsync(mails, client.Id, "вас записали на тренировку", $"{trainer.Name}, {when}.");
+            await _bookings.SaveChangesAsync();
 
+            var fresh = await _bookings.GetByIdAsync(booking.Id);
+            return ServiceResult<BookingDto>.Success(ToDto(fresh!), StatusCodes.Status201Created);
+        }, r => r.IsSuccess);
+
+        if (result.IsSuccess) await SendAsync(mails);
         return result;
     }
 
-    private static BookingDto MapToDto(SessionBooking b) => new()
+    public async Task<ServiceResult<BookingDto>> UpdateStatusAsync(int id, UpdateBookingStatusDto dto, CurrentUser caller)
+    {
+        if (!Enum.IsDefined(dto.Status)) return ServiceResult<BookingDto>.Failure("Некорректный статус записи.");
+
+        return await WithBookingAsync(id, caller, async (booking, mails) =>
+        {
+            var target = dto.Status;
+            if (booking.Status == target) return ServiceResult<BookingDto>.Success(ToDto(booking));
+            if (caller.IsClient && target != BookingStatus.Cancelled)
+            {
+                return ServiceResult<BookingDto>.Forbidden("Клиент может только отменить свою запись.");
+            }
+
+            var started = HasStarted(booking);
+            switch (booking.Status, target)
+            {
+                case (BookingStatus.Pending, BookingStatus.Confirmed):
+                    if (started) return ServiceResult<BookingDto>.Failure("Время этой тренировки уже прошло.");
+                    break;
+                case (BookingStatus.Pending or BookingStatus.Confirmed, BookingStatus.Cancelled):
+                    if (caller.IsClient && !CanClientChange(booking)) return TooLate();
+                    break;
+                case (BookingStatus.Confirmed, BookingStatus.Completed or BookingStatus.NoShow):
+                    if (!started) return ServiceResult<BookingDto>.Failure("Отметить результат можно только после начала тренировки.");
+                    break;
+                case (BookingStatus.Completed, BookingStatus.NoShow) or (BookingStatus.NoShow, BookingStatus.Completed):
+                    if (!caller.IsAdmin) return ServiceResult<BookingDto>.Forbidden("Исправить результат может только администратор.");
+                    break;
+                case (BookingStatus.Cancelled, BookingStatus.Pending or BookingStatus.Confirmed):
+                    if (!caller.IsAdmin) return ServiceResult<BookingDto>.Forbidden("Восстановить запись может только администратор.");
+                    if (await CheckSlotAsync(booking.UserId, booking.TrainerId, booking.SessionDate, booking.TimeSlot, booking.Id) is { } problem)
+                    {
+                        return problem;
+                    }
+                    break;
+                default:
+                    return ServiceResult<BookingDto>.Failure($"Нельзя изменить статус «{booking.Status}» на «{target}».");
+            }
+
+            booking.Status = target;
+            if (target == BookingStatus.Cancelled && !string.IsNullOrWhiteSpace(dto.Reason))
+            {
+                var reason = dto.Reason.Trim();
+                BookingMessages.AppendNote(booking, $"Причина отмены: {(reason.Length > 250 ? reason[..250] : reason)}");
+            }
+
+            var when = BookingMessages.When(booking);
+            if (target is BookingStatus.Confirmed or BookingStatus.Cancelled)
+            {
+                var verb = target == BookingStatus.Confirmed ? "подтверждена" : "отменена";
+                await NotifyCounterpartAsync(mails, caller, booking, $"тренировка {verb}",
+                    $"Тренировка {when} ({booking.Trainer?.Name}, клиент {booking.User?.Name}) {verb}.");
+            }
+            if (caller.IsAdmin)
+            {
+                await _audit.StageAsync(caller.Id, "booking.status", "SessionBooking", booking.Id, target.ToString());
+            }
+
+            await _bookings.SaveChangesAsync();
+            return ServiceResult<BookingDto>.Success(ToDto(booking));
+        });
+    }
+
+    public async Task<ServiceResult<BookingDto>> RescheduleAsync(int id, RescheduleBookingDto dto, CurrentUser caller)
+    {
+        if (await _rescheduleValidator.CheckAsync<RescheduleBookingDto, BookingDto>(dto) is { } invalid) return invalid;
+        var schedule = ParseSchedule(dto.SessionDate, dto.TimeSlot);
+        if (!schedule.IsSuccess) return schedule.As<BookingDto>();
+        var (date, time) = schedule.Data;
+
+        return await WithBookingAsync(id, caller, async (booking, mails) =>
+        {
+            if (booking.Status is not (BookingStatus.Pending or BookingStatus.Confirmed))
+            {
+                return ServiceResult<BookingDto>.Failure("Перенести можно только активную или ожидающую запись.");
+            }
+            if (caller.IsClient && !CanClientChange(booking)) return TooLate();
+            if (await CheckSlotAsync(booking.UserId, booking.TrainerId, date, time, booking.Id) is { } problem) return problem;
+
+            var before = BookingMessages.When(booking);
+            booking.SessionDate = date;
+            booking.TimeSlot = time;
+            if (dto.Notes != null) booking.Notes = dto.Notes.Trim();
+            if (caller.IsClient) booking.Status = BookingStatus.Pending;
+
+            await NotifyCounterpartAsync(mails, caller, booking, "тренировка перенесена",
+                $"Тренировка перенесена с {before} на {BookingMessages.When(booking)}.");
+            await _bookings.SaveChangesAsync();
+            return ServiceResult<BookingDto>.Success(ToDto(booking));
+        });
+    }
+
+    public async Task<ServiceResult> DeleteAsync(int id, CurrentUser caller)
+    {
+        if (!caller.IsAdmin) return ServiceResult.Failure("Удалять записи может только администратор.", StatusCodes.Status403Forbidden);
+        var booking = await _bookings.GetByIdTrackingAsync(id);
+        if (booking == null) return ServiceResult.Failure("Запись не найдена.", StatusCodes.Status404NotFound);
+
+        await _audit.StageAsync(caller.Id, "booking.deleted", "SessionBooking", booking.Id,
+            $"client {booking.UserId}, trainer {booking.TrainerId}, {BookingMessages.When(booking)}, {booking.Status}");
+        await _bookings.DeleteAsync(booking);
+        await _bookings.SaveChangesAsync();
+        return ServiceResult.Ok("Запись удалена.");
+    }
+
+    /// <summary>Locks the client's row so that concurrent changes of one client's schedule are serialized.</summary>
+    private async Task<ServiceResult<BookingDto>> WithBookingAsync(
+        int id, CurrentUser caller, Func<SessionBooking, List<(User? To, string Title, string Text)>, Task<ServiceResult<BookingDto>>> action)
+    {
+        await CancelStaleAsync();
+        var probe = await _bookings.GetByIdAsync(id);
+        if (probe == null) return Missing();
+        if (caller.IsClient && probe.UserId != caller.Id) return Missing();
+        if (caller.IsTrainer)
+        {
+            var card = await _trainers.GetByUserIdAsync(caller.Id);
+            if (card == null || card.Id != probe.TrainerId)
+            {
+                return ServiceResult<BookingDto>.Forbidden("Вы можете управлять записями только своих клиентов.");
+            }
+        }
+
+        var mails = new List<(User? To, string Title, string Text)>();
+        var result = await _users.ExecuteInTransactionAsync(async () =>
+        {
+            await _users.GetByIdForUpdateAsync(probe.UserId);
+            var booking = await _bookings.GetByIdTrackingAsync(id);
+            return booking == null ? Missing() : await action(booking, mails);
+        }, r => r.IsSuccess);
+
+        if (result.IsSuccess) await SendAsync(mails);
+        return result;
+    }
+
+    private async Task<ServiceResult<BookingDto>?> CheckSlotAsync(int clientId, int trainerId, DateOnly date, TimeOnly time, int? excludeId)
+    {
+        var startUtc = _clock.ToUtc(date, time);
+        if (startUtc <= _clock.UtcNow) return ServiceResult<BookingDto>.Failure("Нельзя записаться на прошедшее время.");
+        if (date > _clock.Today.AddDays(_club.BookingHorizonDays))
+        {
+            return ServiceResult<BookingDto>.Failure($"Запись открыта не более чем на {_club.BookingHorizonDays} дней вперёд.");
+        }
+        if (!await _memberships.HasCoverageAtAsync(clientId, startUtc))
+        {
+            return ServiceResult<BookingDto>.Failure(
+                "Тренировки входят в абонемент: на выбранную дату действующего абонемента нет.");
+        }
+        if (await _bookings.HasActiveSlotConflictAsync(trainerId, date, time, excludeId)) return ServiceResult<BookingDto>.Conflict(SlotTaken);
+        if (await _bookings.HasUserSlotConflictAsync(clientId, date, time, excludeId)) return ServiceResult<BookingDto>.Conflict(ClientBusy);
+        return null;
+    }
+
+    private ServiceResult<(DateOnly Date, TimeOnly Time)> ParseSchedule(string dateText, string timeText)
+    {
+        if (!TryDate(dateText, out var date))
+        {
+            return ServiceResult<(DateOnly, TimeOnly)>.Failure("Дата должна быть в формате YYYY-MM-DD.");
+        }
+        if (!TimeOnly.TryParseExact(timeText.Trim(), TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+            || time.Minute != 0 || time.Hour < _club.OpenHour || time.Hour >= _club.CloseHour)
+        {
+            return ServiceResult<(DateOnly, TimeOnly)>.Failure(
+                $"Тренировки начинаются в целый час с {_club.OpenHour:00}:00 до {_club.CloseHour - 1:00}:00.");
+        }
+        return ServiceResult<(DateOnly, TimeOnly)>.Success((date, time));
+    }
+
+    private static bool TryDate(string? text, out DateOnly date) =>
+        DateOnly.TryParseExact(text?.Trim(), DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+
+    private Task<int> CancelStaleAsync()
+    {
+        var now = _clock.LocalNow;
+        return _bookings.CancelStalePendingAsync(DateOnly.FromDateTime(now), TimeOnly.FromDateTime(now));
+    }
+
+    private bool HasStarted(SessionBooking b) => _clock.ToUtc(b.SessionDate, b.TimeSlot) <= _clock.UtcNow;
+
+    private bool CanClientChange(SessionBooking b) =>
+        b.Status is BookingStatus.Pending or BookingStatus.Confirmed
+        && _clock.ToUtc(b.SessionDate, b.TimeSlot) - _clock.UtcNow >= TimeSpan.FromHours(_club.CancellationCutoffHours);
+
+    private ServiceResult<BookingDto> TooLate() => ServiceResult<BookingDto>.Failure(
+        $"Отменить или перенести тренировку можно не позднее чем за {_club.CancellationCutoffHours} ч. Свяжитесь с тренером или ресепшеном.");
+
+    private async Task NotifyCounterpartAsync(
+        List<(User? To, string Title, string Text)> mails, CurrentUser caller, SessionBooking booking, string title, string text)
+    {
+        if (!caller.IsClient) await NotifyAsync(mails, booking.UserId, title, text);
+        if (!caller.IsTrainer) await NotifyAsync(mails, booking.Trainer?.UserId, title, text);
+    }
+
+    private async Task NotifyAsync(List<(User? To, string Title, string Text)> mails, int? userId, string title, string text)
+    {
+        if (userId is not { } id) return;
+        await _notifications.StageAsync(id, char.ToUpperInvariant(title[0]) + title[1..], text);
+        mails.Add((await _users.GetByIdAsync(id), title, text));
+    }
+
+    private async Task SendAsync(List<(User? To, string Title, string Text)> mails)
+    {
+        foreach (var (to, title, text) in mails)
+        {
+            await _notifications.SendEmailAsync(to, title, text);
+        }
+    }
+
+    private static ServiceResult<BookingDto> Missing() => ServiceResult<BookingDto>.NotFound("Запись не найдена.");
+
+    private BookingDto ToDto(SessionBooking b) => new()
     {
         Id = b.Id,
         UserId = b.UserId,
@@ -437,11 +363,13 @@ public class BookingService : IBookingService
         TrainerId = b.TrainerId,
         TrainerName = b.Trainer?.Name ?? string.Empty,
         TrainerSpecialization = b.Trainer?.Specialization ?? string.Empty,
-        SessionDate = b.SessionDate,
-        TimeSlot = b.TimeSlot,
+        SessionDate = b.SessionDate.ToString(DateFormat, CultureInfo.InvariantCulture),
+        TimeSlot = b.TimeSlot.ToString(TimeFormat, CultureInfo.InvariantCulture),
         SessionType = b.SessionType,
         Status = b.Status.ToString(),
         Notes = b.Notes,
-        CreatedAt = b.CreatedAt
+        CreatedAt = UtcDates.Normalize(b.CreatedAt),
+        HasStarted = HasStarted(b),
+        CanClientChange = CanClientChange(b)
     };
 }

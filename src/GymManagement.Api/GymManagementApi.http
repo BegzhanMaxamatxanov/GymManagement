@@ -1,4 +1,6 @@
-@HostAddress = http://localhost:5100
+# Local run (dotnet run). For Docker use http://localhost:5100 with ASPNETCORE_ENVIRONMENT=Development.
+# The demo accounts below exist only in Development.
+@HostAddress = http://localhost:5144
 
 ### 1. Health Check
 GET {{HostAddress}}/health
@@ -39,7 +41,7 @@ Authorization: Bearer {{authToken}}
 Content-Type: application/json
 
 {
-  "userId": 1
+  "userId": 4
 }
 
 ### 8. Просмотр баланса кошелька

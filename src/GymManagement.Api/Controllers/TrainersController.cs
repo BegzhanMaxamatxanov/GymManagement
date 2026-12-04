@@ -1,102 +1,49 @@
-using System.Security.Claims;
 using GymManagementApi.DTOs;
-using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GymManagementApi.Controllers;
 
-[ApiController]
 [Route("api/trainers")]
-public class TrainersController : ControllerBase
+public class TrainersController : ApiController
 {
-    private readonly ITrainerService _trainerService;
+    private readonly ITrainerService _trainers;
 
-    public TrainersController(ITrainerService trainerService)
-    {
-        _trainerService = trainerService;
-    }
-
-    private int CurrentUserId =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
-
-    [HttpGet("activities")]
-    [AllowAnonymous]
-    public ActionResult<IEnumerable<TrainerActivityOptionDto>> GetActivityTypes() =>
-        Ok(TrainerActivityCatalog.GetAll());
+    public TrainersController(ITrainerService trainers) => _trainers = trainers;
 
     [HttpGet]
     [AllowAnonymous]
-    public async Task<ActionResult<IEnumerable<TrainerDto>>> GetAll()
-    {
-        var trainers = await _trainerService.GetAllAsync();
-        return Ok(trainers);
-    }
+    public async Task<ActionResult<IEnumerable<TrainerDto>>> GetAll([FromQuery] bool includeArchived = false) =>
+        Ok(await _trainers.GetAllAsync(OptionalCaller, includeArchived));
 
     [HttpGet("{id:int}")]
     [AllowAnonymous]
-    public async Task<ActionResult<TrainerDto>> GetById(int id)
-    {
-        var result = await _trainerService.GetByIdAsync(id);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Trainer not found."));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<TrainerDto>> GetById(int id) => FromResult(await _trainers.GetByIdAsync(id, OptionalCaller));
 
     [HttpPost]
     [Authorize(Roles = "Admin")]
-    public async Task<ActionResult<TrainerDto>> Create([FromBody] CreateTrainerDto dto)
-    {
-        var result = await _trainerService.CreateAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to create trainer.", result.ValidationErrors));
-        }
-
-        return CreatedAtAction(nameof(GetById), new { id = result.Data!.Id }, result.Data);
-    }
+    public async Task<ActionResult<TrainerDto>> Create(CreateTrainerDto dto) => FromResult(await _trainers.CreateAsync(dto, Caller));
 
     [HttpPut("{id:int}")]
     [Authorize(Roles = "Admin")]
-    public async Task<ActionResult<TrainerDto>> Update(int id, [FromBody] UpdateTrainerDto dto)
-    {
-        var result = await _trainerService.UpdateAsync(id, dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to update trainer.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<TrainerDto>> Update(int id, UpdateTrainerDto dto) =>
+        FromResult(await _trainers.UpdateAsync(id, dto, Caller));
 
     [HttpPut("me")]
     [Authorize(Roles = "Trainer")]
-    public async Task<ActionResult<TrainerDto>> UpdateOwnProfile([FromBody] UpdateTrainerProfileDto dto)
-    {
-        var result = await _trainerService.UpdateOwnProfileAsync(CurrentUserId, dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to update coach profile.", result.ValidationErrors));
-        }
+    public async Task<ActionResult<TrainerDto>> UpdateOwnProfile(UpdateTrainerProfileDto dto) =>
+        FromResult(await _trainers.UpdateOwnProfileAsync(Caller, dto));
 
-        return Ok(result.Data);
-    }
+    [HttpGet("me/clients")]
+    [Authorize(Roles = "Trainer")]
+    public async Task<ActionResult<List<ClientDto>>> GetOwnClients() => FromResult(await _trainers.GetOwnClientsAsync(Caller));
 
     [HttpDelete("{id:int}")]
     [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Delete(int id)
-    {
-        var result = await _trainerService.DeleteAsync(id);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to delete trainer."));
-        }
+    public async Task<IActionResult> Archive(int id) => FromMessage(await _trainers.ArchiveAsync(id, Caller));
 
-        return Ok(new { statusCode = 200, message = result.ErrorMessage ?? "Trainer deleted successfully." });
-    }
+    [HttpPost("{id:int}/restore")]
+    [Authorize(Roles = "Admin")]
+    public async Task<ActionResult<TrainerDto>> Restore(int id) => FromResult(await _trainers.RestoreAsync(id, Caller));
 }

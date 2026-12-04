@@ -1,4 +1,6 @@
 using GymManagementApi.DTOs;
+using GymManagementApi.Infrastructure;
+using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -11,7 +13,7 @@ namespace GymManagementApi.Controllers;
 public class MediaController : ControllerBase
 {
     private const long MaxFileSizeBytes = 2 * 1024 * 1024;
-    private readonly IWebHostEnvironment _env;
+    private readonly LocalMediaStorage _storage;
 
     private static readonly Dictionary<string, string[]> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -22,9 +24,9 @@ public class MediaController : ControllerBase
         [".gif"] = new[] { "image/gif" }
     };
 
-    public MediaController(IWebHostEnvironment env)
+    public MediaController(IMediaStorage storage)
     {
-        _env = env;
+        _storage = (LocalMediaStorage)storage;
     }
 
     [HttpPost("upload")]
@@ -63,21 +65,17 @@ public class MediaController : ControllerBase
 
         readStream.Position = 0;
 
-        var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
-            ? Path.Combine(_env.ContentRootPath, "wwwroot")
-            : _env.WebRootPath;
-        var uploadsDir = Path.Combine(webRoot, "uploads");
-        Directory.CreateDirectory(uploadsDir);
+        Directory.CreateDirectory(_storage.Directory);
 
         var fileName = $"{Guid.NewGuid():N}{ext}";
-        var fullPath = Path.Combine(uploadsDir, fileName);
+        var fullPath = Path.Combine(_storage.Directory, fileName);
 
         await using (var outStream = new FileStream(fullPath, FileMode.CreateNew))
         {
             await readStream.CopyToAsync(outStream);
         }
 
-        return Ok(new { url = $"/uploads/{fileName}" });
+        return Ok(new { url = LocalMediaStorage.UrlPrefix + fileName });
     }
 
     private static bool HasValidImageSignature(string ext, byte[] header, int bytesRead)

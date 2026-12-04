@@ -1,3 +1,4 @@
+using GymManagementApi.Common;
 using GymManagementApi.Models;
 using GymManagementApi.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -8,85 +9,110 @@ public class BookingRepository : IBookingRepository
 {
     private readonly AppDbContext _context;
 
-    public BookingRepository(AppDbContext context)
-    {
-        _context = context;
-    }
+    public BookingRepository(AppDbContext context) => _context = context;
 
-    public async Task<IEnumerable<SessionBooking>> GetAllAsync(int? userId = null, int? trainerId = null)
-    {
-        var query = _context.SessionBookings
-            .AsNoTracking()
-            .Include(b => b.User)
-            .Include(b => b.Trainer)
-            .AsQueryable();
+    private IQueryable<SessionBooking> Active =>
+        _context.SessionBookings.Where(b => b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed);
 
-        if (userId.HasValue)
+    private IQueryable<SessionBooking> Detailed =>
+        _context.SessionBookings.Include(b => b.User).Include(b => b.Trainer);
+
+    public Task<PagedList<SessionBooking>> GetPageAsync(BookingFilter filter, PagedQuery page)
+    {
+        var query = Detailed.AsNoTracking();
+
+        if (filter.UserId is { } userId) query = query.Where(b => b.UserId == userId);
+        if (filter.TrainerId is { } trainerId) query = query.Where(b => b.TrainerId == trainerId);
+        if (filter.Status is { } status) query = query.Where(b => b.Status == status);
+        if (filter.From is { } from) query = query.Where(b => b.SessionDate >= from);
+        if (filter.To is { } to) query = query.Where(b => b.SessionDate <= to);
+
+        if (!string.IsNullOrWhiteSpace(filter.Search))
         {
-            query = query.Where(b => b.UserId == userId.Value);
+            var q = filter.Search.Trim().ToLower();
+            query = query.Where(b =>
+                b.User!.Name.ToLower().Contains(q) ||
+                b.User!.Email.ToLower().Contains(q) ||
+                b.Trainer!.Name.ToLower().Contains(q) ||
+                b.Notes.ToLower().Contains(q) ||
+                b.SessionType.ToLower().Contains(q));
         }
 
-        if (trainerId.HasValue)
-        {
-            query = query.Where(b => b.TrainerId == trainerId.Value);
-        }
-
-        return await query.ToListAsync();
+        return query
+            .OrderByDescending(b => b.SessionDate)
+            .ThenBy(b => b.TimeSlot)
+            .ThenByDescending(b => b.Id)
+            .ToPagedListAsync(page);
     }
 
-    public async Task<SessionBooking?> GetByIdAsync(int id)
-    {
-        return await _context.SessionBookings
-            .AsNoTracking()
-            .Include(b => b.User)
-            .Include(b => b.Trainer)
-            .FirstOrDefaultAsync(b => b.Id == id);
-    }
+    public Task<SessionBooking?> GetByIdAsync(int id) =>
+        Detailed.AsNoTracking().FirstOrDefaultAsync(b => b.Id == id);
 
-    public async Task<SessionBooking?> GetByIdTrackingAsync(int id)
-    {
-        return await _context.SessionBookings
-            .Include(b => b.User)
-            .Include(b => b.Trainer)
-            .FirstOrDefaultAsync(b => b.Id == id);
-    }
+    public Task<SessionBooking?> GetByIdTrackingAsync(int id) =>
+        Detailed.FirstOrDefaultAsync(b => b.Id == id);
 
-    public async Task<bool> HasActiveSlotConflictAsync(int trainerId, string sessionDate, string timeSlot, int? excludeId = null)
-    {
-        return await _context.SessionBookings.AnyAsync(b =>
-            b.TrainerId == trainerId &&
-            b.SessionDate == sessionDate &&
-            b.TimeSlot == timeSlot &&
-            (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed) &&
-            (!excludeId.HasValue || b.Id != excludeId.Value));
-    }
+    public Task<bool> HasActiveSlotConflictAsync(int trainerId, DateOnly date, TimeOnly slot, int? excludeId = null) =>
+        Active.AnyAsync(b => b.TrainerId == trainerId && b.SessionDate == date && b.TimeSlot == slot
+            && (excludeId == null || b.Id != excludeId));
 
-    public async Task<bool> HasUserSlotConflictAsync(int userId, string sessionDate, string timeSlot, int? excludeId = null)
-    {
-        return await _context.SessionBookings.AnyAsync(b =>
-            b.UserId == userId &&
-            b.SessionDate == sessionDate &&
-            b.TimeSlot == timeSlot &&
-            (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed) &&
-            (!excludeId.HasValue || b.Id != excludeId.Value));
-    }
+    public Task<bool> HasUserSlotConflictAsync(int userId, DateOnly date, TimeOnly slot, int? excludeId = null) =>
+        Active.AnyAsync(b => b.UserId == userId && b.SessionDate == date && b.TimeSlot == slot
+            && (excludeId == null || b.Id != excludeId));
 
-    public async Task<List<string>> GetBookedSlotsAsync(int trainerId, string sessionDate)
-    {
-        return await _context.SessionBookings
-            .AsNoTracking()
-            .Where(b => b.TrainerId == trainerId &&
-                        b.SessionDate == sessionDate &&
-                        (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed))
+    public Task<List<TimeOnly>> GetBookedSlotsAsync(int trainerId, DateOnly date) =>
+        Active.Where(b => b.TrainerId == trainerId && b.SessionDate == date)
             .Select(b => b.TimeSlot)
             .Distinct()
             .ToListAsync();
+
+    public Task<List<SessionBooking>> GetUpcomingActiveAsync(int? userId, int? trainerId, DateOnly date, TimeOnly time) =>
+        Active.Include(b => b.User).Include(b => b.Trainer)
+            .Where(b => (userId == null || b.UserId == userId)
+                && (trainerId == null || b.TrainerId == trainerId)
+                && (b.SessionDate > date || (b.SessionDate == date && b.TimeSlot >= time)))
+            .ToListAsync();
+
+    public async Task<int> CancelStalePendingAsync(DateOnly date, TimeOnly time)
+    {
+        var stale = await _context.SessionBookings
+            .Where(b => b.Status == BookingStatus.Pending
+                && (b.SessionDate < date || (b.SessionDate == date && b.TimeSlot < time)))
+            .ToListAsync();
+
+        foreach (var booking in stale)
+        {
+            booking.Status = BookingStatus.Cancelled;
+            booking.Notes = string.IsNullOrWhiteSpace(booking.Notes)
+                ? "Отменено: тренер не подтвердил запись до начала."
+                : $"{booking.Notes} | Отменено: тренер не подтвердил запись до начала.";
+        }
+
+        if (stale.Count > 0) await _context.SaveChangesAsync();
+        return stale.Count;
     }
 
-    public async Task AddAsync(SessionBooking booking)
-    {
-        await _context.SessionBookings.AddAsync(booking);
-    }
+    public Task<List<User>> GetClientsOfTrainerAsync(int trainerId) =>
+        _context.Users.AsNoTracking()
+            .Where(u => u.Role == UserRole.User && u.DeletedAt == null
+                && u.SessionBookings.Any(b => b.TrainerId == trainerId && b.Status != BookingStatus.Cancelled))
+            .OrderBy(u => u.Name)
+            .ToListAsync();
+
+    public Task<bool> IsClientOfTrainerAsync(int trainerId, int userId) =>
+        _context.SessionBookings.AnyAsync(b =>
+            b.TrainerId == trainerId && b.UserId == userId && b.Status != BookingStatus.Cancelled);
+
+    public Task<int> CountCompletedByTrainerAsync(int trainerId) =>
+        _context.SessionBookings.CountAsync(b => b.TrainerId == trainerId && b.Status == BookingStatus.Completed);
+
+    public Task<Dictionary<int, int>> GetCompletedCountsByTrainerAsync() =>
+        _context.SessionBookings
+            .Where(b => b.Status == BookingStatus.Completed)
+            .GroupBy(b => b.TrainerId)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count);
+
+    public async Task AddAsync(SessionBooking booking) => await _context.SessionBookings.AddAsync(booking);
 
     public Task DeleteAsync(SessionBooking booking)
     {
@@ -94,22 +120,12 @@ public class BookingRepository : IBookingRepository
         return Task.CompletedTask;
     }
 
-    public async Task<int> CountAsync()
-    {
-        return await _context.SessionBookings.CountAsync();
-    }
+    public Task<int> CountAsync() => _context.SessionBookings.CountAsync();
 
-    public async Task<int> CountPendingAsync()
-    {
-        return await _context.SessionBookings.CountAsync(b => b.Status == BookingStatus.Pending);
-    }
+    public Task<int> CountPendingAsync() =>
+        _context.SessionBookings.CountAsync(b => b.Status == BookingStatus.Pending);
 
-    public async Task<int> CountByDateAsync(string sessionDate)
-    {
-        return await _context.SessionBookings.CountAsync(b =>
-            b.SessionDate == sessionDate &&
-            (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed));
-    }
+    public Task<int> CountActiveByDateAsync(DateOnly date) => Active.CountAsync(b => b.SessionDate == date);
 
     public async Task<(string TrainerName, int BookingsCount)?> GetTopTrainerByBookingsAsync()
     {
@@ -127,8 +143,5 @@ public class BookingRepository : IBookingRepository
         return trainer != null ? (trainer.Name, top.Count) : null;
     }
 
-    public async Task SaveChangesAsync()
-    {
-        await _context.SaveChangesAsync();
-    }
+    public Task SaveChangesAsync() => _context.SaveChangesAsync();
 }

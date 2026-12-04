@@ -1,127 +1,115 @@
-using System.Security.Claims;
 using GymManagementApi.DTOs;
+using GymManagementApi.Infrastructure;
+using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace GymManagementApi.Controllers;
 
-[ApiController]
 [Route("api/auth")]
-public class AuthController : ControllerBase
+public class AuthController : ApiController
 {
-    private readonly IAuthService _authService;
+    private readonly IAuthService _auth;
+    private readonly IRegistrationService _registration;
+    private readonly IJwtService _jwt;
 
-    public AuthController(IAuthService authService)
+    public AuthController(IAuthService auth, IRegistrationService registration, IJwtService jwt)
     {
-        _authService = authService;
+        _auth = auth;
+        _registration = registration;
+        _jwt = jwt;
     }
-
-    private int CurrentUserId =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
 
     [HttpPost("start-register")]
     [AllowAnonymous]
-    public async Task<ActionResult<OtpChallengeResponseDto>> StartRegister([FromBody] StartRegisterDto dto)
-    {
-        var result = await _authService.StartRegisterAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Не удалось начать регистрацию.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<OtpChallengeResponseDto>> StartRegister(StartRegisterDto dto) =>
+        FromResult(await _registration.StartAsync(dto));
 
     [HttpPost("verify-register-email")]
     [AllowAnonymous]
-    public async Task<ActionResult<VerifyRegisterEmailResponseDto>> VerifyRegisterEmail([FromBody] VerifyRegisterEmailDto dto)
-    {
-        var result = await _authService.VerifyRegisterEmailAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Неверный код подтверждения.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<VerifyRegisterEmailResponseDto>> VerifyRegisterEmail(VerifyRegisterEmailDto dto) =>
+        FromResult(await _registration.VerifyEmailAsync(dto));
 
     [HttpPost("complete-register")]
     [AllowAnonymous]
-    public async Task<ActionResult<AuthResponseDto>> CompleteRegister([FromBody] CompleteRegisterDto dto)
-    {
-        var result = await _authService.CompleteRegisterAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Не удалось завершить регистрацию.", result.ValidationErrors));
-        }
-
-        return StatusCode(result.StatusCode, result.Data);
-    }
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<AuthResponseDto>> CompleteRegister(CompleteRegisterDto dto) =>
+        SignedIn(await _registration.CompleteAsync(dto));
 
     [HttpPost("login")]
     [AllowAnonymous]
-    public async Task<ActionResult<OtpChallengeResponseDto>> Login([FromBody] LoginDto dto)
-    {
-        var result = await _authService.LoginAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Login failed.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<OtpChallengeResponseDto>> Login(LoginDto dto) => SignedIn(await _auth.LoginAsync(dto));
 
     [HttpPost("resend-login-otp")]
     [AllowAnonymous]
-    public async Task<ActionResult<OtpChallengeResponseDto>> ResendLoginOtp([FromBody] ResendLoginOtpDto dto)
-    {
-        var result = await _authService.ResendLoginOtpAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to resend verification code.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<OtpChallengeResponseDto>> ResendLoginOtp(ResendLoginOtpDto dto) =>
+        FromResult(await _auth.ResendLoginOtpAsync(dto));
 
     [HttpPost("verify-login-otp")]
     [AllowAnonymous]
-    public async Task<ActionResult<AuthResponseDto>> VerifyLoginOtp([FromBody] VerifyLoginOtpDto dto)
-    {
-        var result = await _authService.VerifyLoginOtpAsync(dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Invalid verification code.", result.ValidationErrors));
-        }
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<AuthResponseDto>> VerifyLoginOtp(VerifyLoginOtpDto dto) =>
+        SignedIn(await _auth.VerifyLoginOtpAsync(dto));
 
-        return Ok(result.Data);
+    [HttpPost("forgot-password")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<ChallengeDto>> ForgotPassword(ForgotPasswordDto dto) =>
+        FromResult(await _auth.ForgotPasswordAsync(dto));
+
+    [HttpPost("reset-password")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<IActionResult> ResetPassword(ResetPasswordDto dto) => FromMessage(await _auth.ResetPasswordAsync(dto));
+
+    [HttpPost("logout")]
+    [AllowAnonymous]
+    public IActionResult Logout()
+    {
+        AuthCookie.Delete(HttpContext);
+        return NoContent();
     }
 
     [HttpGet("me")]
     [Authorize]
-    public async Task<ActionResult<AuthResponseDto>> GetCurrentUser()
-    {
-        var result = await _authService.GetCurrentUserAsync(CurrentUserId);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "User not found.", result.ValidationErrors));
-        }
-
-        return Ok(result.Data);
-    }
+    public async Task<ActionResult<AuthResponseDto>> Me() => FromResult(await _auth.GetCurrentUserAsync(Caller.Id));
 
     [HttpPut("me")]
     [Authorize]
-    public async Task<ActionResult<AuthResponseDto>> UpdateProfile([FromBody] UpdateProfileDto dto)
-    {
-        var result = await _authService.UpdateProfileAsync(CurrentUserId, dto);
-        if (!result.IsSuccess)
-        {
-            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Profile update failed.", result.ValidationErrors));
-        }
+    public async Task<ActionResult<AuthResponseDto>> UpdateProfile(UpdateProfileDto dto) =>
+        SignedIn(await _auth.UpdateProfileAsync(Caller.Id, dto));
 
-        return Ok(result.Data);
+    [HttpPost("me/email")]
+    [Authorize]
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<ChallengeDto>> RequestEmailChange(RequestEmailChangeDto dto) =>
+        FromResult(await _auth.RequestEmailChangeAsync(Caller.Id, dto));
+
+    [HttpPost("me/email/confirm")]
+    [Authorize]
+    [EnableRateLimiting(RateLimits.Auth)]
+    public async Task<ActionResult<AuthResponseDto>> ConfirmEmailChange(ConfirmEmailChangeDto dto) =>
+        SignedIn(await _auth.ConfirmEmailChangeAsync(Caller.Id, dto));
+
+    [HttpDelete("me")]
+    [Authorize]
+    public async Task<IActionResult> DeleteAccount(DeleteAccountDto dto)
+    {
+        var result = await _auth.DeleteOwnAccountAsync(Caller.Id, dto);
+        if (result.IsSuccess) AuthCookie.Delete(HttpContext);
+        return FromMessage(result);
+    }
+
+    /// <summary>Mirrors a freshly issued token into the browser's session cookie.</summary>
+    private ActionResult<T> SignedIn<T>(ServiceResult<T> result) where T : AuthResponseDto
+    {
+        if (result.Data is { Token.Length: > 0 } session) AuthCookie.Append(HttpContext, session.Token, _jwt.Lifetime);
+        return FromResult(result);
     }
 }

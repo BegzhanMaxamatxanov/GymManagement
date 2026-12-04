@@ -10,6 +10,7 @@ public class UserSummaryDto
     public bool IsEmailVerified { get; set; }
     public bool IsRegistrationCompleted { get; set; } = true;
     public bool TwoFactorEnabled { get; set; }
+    public bool IsBlocked { get; set; }
     public string Role { get; set; } = string.Empty;
     public decimal Balance { get; set; }
     public DateTime CreatedAt { get; set; }

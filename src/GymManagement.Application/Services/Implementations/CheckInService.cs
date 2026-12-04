@@ -1,126 +1,155 @@
+using System.Security.Cryptography;
 using GymManagementApi.DTOs;
 using GymManagementApi.Models;
+using GymManagementApi.Options;
 using GymManagementApi.Repositories.Interfaces;
+using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Options;
 
 namespace GymManagementApi.Services.Implementations;
 
 public class CheckInService : ICheckInService
 {
-    private readonly ICheckInRepository _checkInRepository;
-    private readonly IUserRepository _userRepository;
-    private readonly IMembershipRepository _membershipRepository;
+    private readonly ICheckInRepository _checkIns;
+    private readonly IUserRepository _users;
+    private readonly IMembershipRepository _memberships;
+    private readonly IClubClock _clock;
+    private readonly ClubOptions _club;
 
-    public CheckInService(
-        ICheckInRepository checkInRepository,
-        IUserRepository userRepository,
-        IMembershipRepository membershipRepository)
+    public CheckInService(ICheckInRepository checkIns, IUserRepository users, IMembershipRepository memberships,
+        IClubClock clock, IOptions<ClubOptions> club)
     {
-        _checkInRepository = checkInRepository;
-        _userRepository = userRepository;
-        _membershipRepository = membershipRepository;
+        _checkIns = checkIns;
+        _users = users;
+        _memberships = memberships;
+        _clock = clock;
+        _club = club.Value;
     }
 
-    public async Task<ServiceResult<CheckInDto>> ProcessCheckInAsync(CreateCheckInDto dto, int currentUserId, string currentUserRole)
+    public async Task<ServiceResult<GatePassDto>> IssuePassAsync(CurrentUser caller)
     {
-        var targetUserId = (currentUserRole == "Admin" && dto.UserId.HasValue) ? dto.UserId.Value : currentUserId;
-        var user = await _userRepository.GetByIdAsync(targetUserId);
-        if (user == null)
-        {
-            return ServiceResult<CheckInDto>.Failure($"User with ID '{targetUserId}' not found.", StatusCodes.Status404NotFound);
-        }
+        if (!caller.IsClient) return ServiceResult<GatePassDto>.Failure("Пропуск по абонементу нужен только клиентам клуба.");
 
-        if (user.Role != UserRole.User)
+        return await _users.ExecuteInTransactionAsync(async () =>
         {
-            return ServiceResult<CheckInDto>.Failure(
-                "Турникет по абонементу предназначен для клиентов клуба. Персонал проходит по служебному пропуску.",
-                StatusCodes.Status400BadRequest);
-        }
+            var user = await _users.GetByIdForUpdateAsync(caller.Id);
+            if (user == null) return ServiceResult<GatePassDto>.NotFound("Пользователь не найден.");
 
-        var now = DateTime.UtcNow;
-        await _membershipRepository.AutoExpireAsync(targetUserId, now);
-
-        var gate = dto.Gate?.Trim();
-        if (gate != null && gate.Length > 100)
-        {
-            gate = gate[..100];
-        }
-        var gateSuffix = !string.IsNullOrWhiteSpace(gate) ? $" • {gate}" : string.Empty;
-
-        var activeMembership = await _membershipRepository.GetActiveByUserIdAsync(targetUserId, now);
-        if (activeMembership == null)
-        {
-            var frozenMembership = await _membershipRepository.GetFrozenByUserIdAsync(targetUserId);
-            if (frozenMembership != null)
+            var now = _clock.UtcNow;
+            await _memberships.AutoExpireAsync(user.Id, now);
+            if (await _memberships.GetCurrentByUserIdAsync(user.Id, now) == null)
             {
-                var deniedFrozenLog = new CheckIn
-                {
-                    UserId = targetUserId,
-                    CheckInTime = now,
-                    Status = "Denied",
-                    Notes = $"Доступ запрещен: абонемент временно заморожен.{gateSuffix}"
-                };
-                await _checkInRepository.AddAsync(deniedFrozenLog);
-                await _checkInRepository.SaveChangesAsync();
-
-                return ServiceResult<CheckInDto>.Failure(
-                    "Доступ в зал закрыт: ваш абонемент заморожен (на 14 дней). Нажмите «РАЗМОРОЗИТЬ» в личном кабинете для входа.",
-                    StatusCodes.Status400BadRequest);
+                return ServiceResult<GatePassDto>.Failure(await NoAccessReasonAsync(user.Id));
             }
 
-            var deniedLog = new CheckIn
+            string code;
+            do
             {
-                UserId = targetUserId,
-                CheckInTime = now,
-                Status = "Denied",
-                Notes = $"Доступ запрещен: нет активного абонемента или срок действия истек.{gateSuffix}"
-            };
-            await _checkInRepository.AddAsync(deniedLog);
-            await _checkInRepository.SaveChangesAsync();
+                code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
+            }
+            while (await _users.GetByGatePassAsync(code, now) != null);
 
-            return ServiceResult<CheckInDto>.Failure(
-                "Доступ в зал запрещен: у вас нет активного абонемента или срок его действия истек.",
-                StatusCodes.Status400BadRequest);
+            user.GatePassCode = code;
+            user.GatePassExpiresAt = now.AddSeconds(_club.GatePassLifetimeSeconds);
+            await _users.SaveChangesAsync();
+            return ServiceResult<GatePassDto>.Success(new GatePassDto(code, UtcDates.Normalize(user.GatePassExpiresAt.Value)));
+        }, r => r.IsSuccess);
+    }
+
+    public async Task<ServiceResult<CheckInDto>> RegisterAsync(CreateCheckInDto dto, CurrentUser caller)
+    {
+        if (!caller.IsAdmin) return ServiceResult<CheckInDto>.Forbidden("Проход фиксирует администратор на ресепшене.");
+
+        int userId;
+        var code = dto.PassCode?.Trim();
+        if (!string.IsNullOrEmpty(code))
+        {
+            var owner = await _users.GetByGatePassAsync(code, _clock.UtcNow);
+            if (owner == null) return ServiceResult<CheckInDto>.NotFound("Код пропуска неверен или истёк.");
+            userId = owner.Id;
+        }
+        else if (dto.UserId is > 0)
+        {
+            userId = dto.UserId.Value;
+        }
+        else
+        {
+            return ServiceResult<CheckInDto>.Failure("Введите код пропуска или выберите клиента.");
         }
 
-        var checkIn = new CheckIn
-        {
-            UserId = targetUserId,
-            CheckInTime = now,
-            Status = "Granted",
-            Notes = $"Успешный вход по абонементу ({activeMembership.Type}){gateSuffix}"
-        };
+        var gate = dto.Gate?.Trim() ?? string.Empty;
+        if (gate.Length > 100) gate = gate[..100];
+        var suffix = gate.Length > 0 ? $" • {gate}" : string.Empty;
 
-        await _checkInRepository.AddAsync(checkIn);
-        await _checkInRepository.SaveChangesAsync();
-
-        return ServiceResult<CheckInDto>.Success(new CheckInDto
+        // A refused entry is written to the journal, so such results are committed as well.
+        var logged = false;
+        return await _users.ExecuteInTransactionAsync(async () =>
         {
-            Id = checkIn.Id,
-            UserId = checkIn.UserId,
-            UserName = user.Name,
-            UserEmail = user.Email,
-            CheckInTime = checkIn.CheckInTime,
-            Status = checkIn.Status,
-            Notes = checkIn.Notes
-        });
+            var user = await _users.GetByIdForUpdateAsync(userId);
+            if (user == null || user.DeletedAt != null) return ServiceResult<CheckInDto>.NotFound("Клиент не найден.");
+            if (user.Role != UserRole.User)
+            {
+                return ServiceResult<CheckInDto>.Failure("Проход по абонементу предназначен для клиентов. У персонала служебный доступ.");
+            }
+
+            var now = _clock.UtcNow;
+            await _memberships.AutoExpireAsync(user.Id, now);
+            var pass = await _memberships.GetCurrentByUserIdAsync(user.Id, now);
+            var last = await _checkIns.GetLastGrantedAsync(user.Id);
+
+            string? refusal = null;
+            if (user.IsBlocked) refusal = "Аккаунт клиента заблокирован.";
+            else if (pass == null) refusal = await NoAccessReasonAsync(user.Id);
+            else if (last != null && now - UtcDates.Normalize(last.CheckInTime) < TimeSpan.FromMinutes(_club.AntiPassbackMinutes))
+            {
+                refusal = $"Повторный проход: этот клиент уже вошёл менее {_club.AntiPassbackMinutes} мин. назад.";
+            }
+
+            var checkIn = new CheckIn
+            {
+                UserId = user.Id,
+                CheckInTime = now,
+                Status = refusal == null ? CheckInStatus.Granted : CheckInStatus.Denied,
+                Notes = (refusal == null ? $"Вход по абонементу ({pass!.Type})" : $"Отказ: {refusal}") + suffix
+            };
+            await _checkIns.AddAsync(checkIn);
+            if (refusal == null)
+            {
+                user.GatePassCode = null;
+                user.GatePassExpiresAt = null;
+            }
+            await _checkIns.SaveChangesAsync();
+            logged = true;
+
+            checkIn.User = user;
+            return refusal == null
+                ? ServiceResult<CheckInDto>.Success(ToDto(checkIn))
+                : ServiceResult<CheckInDto>.Failure(refusal, StatusCodes.Status400BadRequest);
+        }, r => r.IsSuccess || logged);
     }
 
-    public async Task<IEnumerable<CheckInDto>> GetHistoryAsync(int currentUserId, string currentUserRole)
+    public async Task<IEnumerable<CheckInDto>> GetHistoryAsync(CurrentUser caller) =>
+        (await _checkIns.GetHistoryAsync(caller.IsAdmin ? null : caller.Id, 50)).Select(ToDto);
+
+    public async Task<GymLoadDto> GetLoadAsync() => new(
+        await _checkIns.CountGrantedSinceAsync(_clock.UtcNow.AddHours(-2)),
+        await _checkIns.CountGrantedSinceAsync(_clock.ToUtc(_clock.Today, TimeOnly.MinValue)));
+
+    private async Task<string> NoAccessReasonAsync(int userId) =>
+        await _memberships.GetFrozenByUserIdAsync(userId) != null
+            ? "Абонемент заморожен. Разморозьте его, чтобы пройти в зал."
+            : "Нет действующего абонемента.";
+
+    private static CheckInDto ToDto(CheckIn c) => new()
     {
-        var targetUserId = currentUserRole == "Admin" ? (int?)null : currentUserId;
-        var logs = await _checkInRepository.GetHistoryAsync(targetUserId, 50);
-
-        return logs.Select(c => new CheckInDto
-        {
-            Id = c.Id,
-            UserId = c.UserId,
-            UserName = c.User?.Name ?? string.Empty,
-            UserEmail = c.User?.Email ?? string.Empty,
-            CheckInTime = c.CheckInTime,
-            Status = c.Status,
-            Notes = c.Notes
-        });
-    }
+        Id = c.Id,
+        UserId = c.UserId,
+        UserName = c.User?.Name ?? string.Empty,
+        UserEmail = c.User?.Email ?? string.Empty,
+        CheckInTime = UtcDates.Normalize(c.CheckInTime),
+        Status = c.Status.ToString(),
+        Notes = c.Notes
+    };
 }

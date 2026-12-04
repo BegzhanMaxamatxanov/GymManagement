@@ -2,6 +2,7 @@ using FluentValidation;
 using GymManagementApi.DTOs;
 using GymManagementApi.Models;
 using GymManagementApi.Repositories.Interfaces;
+using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Http;
 
@@ -9,237 +10,182 @@ namespace GymManagementApi.Services.Implementations;
 
 public class TrainerService : ITrainerService
 {
-    private readonly ITrainerRepository _trainerRepository;
-    private readonly IUserRepository _userRepository;
+    private const string BadImage = "Некорректная или небезопасная ссылка на изображение.";
+
+    private readonly ITrainerRepository _trainers;
+    private readonly IBookingRepository _bookings;
+    private readonly IUserRepository _users;
+    private readonly ISpecializationService _specializations;
+    private readonly IMediaCleanup _media;
+    private readonly IAuditService _audit;
+    private readonly IClubClock _clock;
     private readonly IValidator<CreateTrainerDto> _createValidator;
     private readonly IValidator<UpdateTrainerDto> _updateValidator;
+    private readonly IValidator<UpdateTrainerProfileDto> _profileValidator;
 
-    public TrainerService(
-        ITrainerRepository trainerRepository,
-        IUserRepository userRepository,
-        IValidator<CreateTrainerDto> createValidator,
-        IValidator<UpdateTrainerDto> updateValidator)
+    public TrainerService(ITrainerRepository trainers, IBookingRepository bookings, IUserRepository users,
+        ISpecializationService specializations, IMediaCleanup media, IAuditService audit, IClubClock clock, IValidator<CreateTrainerDto> createValidator,
+        IValidator<UpdateTrainerDto> updateValidator, IValidator<UpdateTrainerProfileDto> profileValidator)
     {
-        _trainerRepository = trainerRepository;
-        _userRepository = userRepository;
+        _trainers = trainers;
+        _bookings = bookings;
+        _users = users;
+        _specializations = specializations;
+        _media = media;
+        _audit = audit;
+        _clock = clock;
         _createValidator = createValidator;
         _updateValidator = updateValidator;
+        _profileValidator = profileValidator;
     }
 
-    public async Task<IEnumerable<TrainerDto>> GetAllAsync()
+    public async Task<IEnumerable<TrainerDto>> GetAllAsync(CurrentUser? caller, bool includeArchived)
     {
-        var trainers = await _trainerRepository.GetAllAsync();
-        return trainers.Select(MapToDto);
+        var trainers = await _trainers.GetAllAsync(includeArchived && caller is { IsAdmin: true });
+        var completed = await _bookings.GetCompletedCountsByTrainerAsync();
+        return trainers.Select(t => ToDto(t, completed.GetValueOrDefault(t.Id), caller));
     }
 
-    public async Task<ServiceResult<TrainerDto>> GetByIdAsync(int id)
+    public async Task<ServiceResult<TrainerDto>> GetByIdAsync(int id, CurrentUser? caller)
     {
-        var trainer = await _trainerRepository.GetByIdAsync(id);
-        if (trainer == null)
-        {
-            return ServiceResult<TrainerDto>.Failure($"Trainer with ID '{id}' was not found.", StatusCodes.Status404NotFound);
-        }
-
-        return ServiceResult<TrainerDto>.Success(MapToDto(trainer));
+        var trainer = await _trainers.GetByIdAsync(id);
+        return trainer == null || (trainer.IsArchived && caller is not { IsAdmin: true })
+            ? Missing()
+            : ServiceResult<TrainerDto>.Success(await DetailsAsync(trainer, caller));
     }
 
-    public async Task<ServiceResult<TrainerDto>> CreateAsync(CreateTrainerDto dto)
+    public async Task<ServiceResult<TrainerDto>> CreateAsync(CreateTrainerDto dto, CurrentUser caller)
     {
-        var validation = await _createValidator.ValidateAsync(dto);
-        if (!validation.IsValid)
-        {
-            var firstError = validation.Errors[0].ErrorMessage;
-            return ServiceResult<TrainerDto>.Failure(firstError, StatusCodes.Status400BadRequest, validation.ToDictionary());
-        }
-
-        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
-        {
-            return ServiceResult<TrainerDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
-        }
-
-        var linkCheck = await ValidateLinkedUserAsync(dto.UserId, excludeTrainerId: null);
-        if (!linkCheck.IsSuccess)
-        {
-            return linkCheck;
-        }
+        if (await _createValidator.CheckAsync<CreateTrainerDto, TrainerDto>(dto) is { } invalid) return invalid;
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl)) return ServiceResult<TrainerDto>.Failure(BadImage);
+        if (await CheckLinkAsync(dto.UserId, null) is { } problem) return problem;
+        if (await _specializations.ResolveAsync(dto.Specialization) is not { } specialization) return UnknownSpecialization();
 
         var trainer = new Trainer
         {
             Name = dto.Name.Trim(),
-            Specialization = dto.Specialization.Trim(),
+            Specialization = specialization,
             ExperienceYears = dto.ExperienceYears,
-            ImageUrl = (dto.ImageUrl ?? "").Trim(),
-            Bio = (dto.Bio ?? "").Trim(),
-            Rating = 4.9,
-            SessionsCount = 120,
-            ReviewsCount = 45,
+            ImageUrl = (dto.ImageUrl ?? string.Empty).Trim(),
+            Bio = (dto.Bio ?? string.Empty).Trim(),
             UserId = dto.UserId
         };
-
-        await _trainerRepository.AddAsync(trainer);
-        await _trainerRepository.SaveChangesAsync();
-
-        return ServiceResult<TrainerDto>.Success(MapToDto(trainer), StatusCodes.Status201Created);
+        await _trainers.AddAsync(trainer);
+        await _trainers.SaveChangesAsync();
+        await _audit.StageAsync(caller.Id, "trainer.created", "Trainer", trainer.Id, trainer.Name);
+        await _trainers.SaveChangesAsync();
+        return ServiceResult<TrainerDto>.Success(ToDto(trainer, 0, caller), StatusCodes.Status201Created);
     }
 
-    public async Task<ServiceResult<TrainerDto>> UpdateAsync(int id, UpdateTrainerDto dto)
+    public async Task<ServiceResult<TrainerDto>> UpdateAsync(int id, UpdateTrainerDto dto, CurrentUser caller)
     {
-        var validation = await _updateValidator.ValidateAsync(dto);
-        if (!validation.IsValid)
-        {
-            var firstError = validation.Errors[0].ErrorMessage;
-            return ServiceResult<TrainerDto>.Failure(firstError, StatusCodes.Status400BadRequest, validation.ToDictionary());
-        }
+        if (await _updateValidator.CheckAsync<UpdateTrainerDto, TrainerDto>(dto) is { } invalid) return invalid;
+        var trainer = await _trainers.GetByIdTrackingAsync(id);
+        if (trainer == null) return Missing();
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl, trainer.ImageUrl)) return ServiceResult<TrainerDto>.Failure(BadImage);
+        if (await CheckLinkAsync(dto.UserId, id) is { } problem) return problem;
+        if (await ResolveForCardAsync(dto.Specialization, trainer) is not { } specialization) return UnknownSpecialization();
 
-        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
-        {
-            return ServiceResult<TrainerDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
-        }
-
-        var trainer = await _trainerRepository.GetByIdTrackingAsync(id);
-        if (trainer == null)
-        {
-            return ServiceResult<TrainerDto>.Failure($"Trainer with ID '{id}' was not found.", StatusCodes.Status404NotFound);
-        }
-
-        var linkCheck = await ValidateLinkedUserAsync(dto.UserId, excludeTrainerId: id);
-        if (!linkCheck.IsSuccess)
-        {
-            return linkCheck;
-        }
-
+        var previousImage = trainer.ImageUrl;
         trainer.Name = dto.Name.Trim();
-        trainer.Specialization = dto.Specialization.Trim();
+        trainer.Specialization = specialization;
         trainer.ExperienceYears = dto.ExperienceYears;
         trainer.UserId = dto.UserId;
-        if (dto.ImageUrl != null)
-        {
-            trainer.ImageUrl = dto.ImageUrl.Trim();
-        }
-        if (dto.Bio != null)
-        {
-            trainer.Bio = dto.Bio.Trim();
-        }
-
-        await _trainerRepository.SaveChangesAsync();
-
-        return ServiceResult<TrainerDto>.Success(MapToDto(trainer));
+        if (dto.ImageUrl != null) trainer.ImageUrl = dto.ImageUrl.Trim();
+        if (dto.Bio != null) trainer.Bio = dto.Bio.Trim();
+        await _audit.StageAsync(caller.Id, "trainer.updated", "Trainer", trainer.Id, trainer.Name);
+        await _trainers.SaveChangesAsync();
+        await _media.ReleaseAsync(previousImage, trainer.ImageUrl);
+        return ServiceResult<TrainerDto>.Success(await DetailsAsync(trainer, caller));
     }
 
-    public async Task<ServiceResult<TrainerDto>> UpdateOwnProfileAsync(int currentUserId, UpdateTrainerProfileDto dto)
+    public async Task<ServiceResult<TrainerDto>> UpdateOwnProfileAsync(CurrentUser caller, UpdateTrainerProfileDto dto)
     {
-        var spec = (dto.Specialization ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(spec) || spec.Length > 100)
-        {
-            return ServiceResult<TrainerDto>.Failure("Укажите специализацию (до 100 символов).", StatusCodes.Status400BadRequest);
-        }
+        if (await _profileValidator.CheckAsync<UpdateTrainerProfileDto, TrainerDto>(dto) is { } invalid) return invalid;
+        var trainer = await _trainers.GetByUserIdTrackingAsync(caller.Id);
+        if (trainer == null || trainer.IsArchived) return NoCard<TrainerDto>();
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl, trainer.ImageUrl)) return ServiceResult<TrainerDto>.Failure(BadImage);
 
-        if (dto.ExperienceYears < 0 || dto.ExperienceYears > 80)
-        {
-            return ServiceResult<TrainerDto>.Failure("Стаж должен быть от 0 до 80 лет.", StatusCodes.Status400BadRequest);
-        }
+        if (await ResolveForCardAsync(dto.Specialization, trainer) is not { } specialization) return UnknownSpecialization();
 
-        if ((dto.Bio ?? string.Empty).Length > 2000)
-        {
-            return ServiceResult<TrainerDto>.Failure("Описание (био) не должно превышать 2000 символов.", StatusCodes.Status400BadRequest);
-        }
-
-        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
-        {
-            return ServiceResult<TrainerDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
-        }
-
-        var linked = await _trainerRepository.GetByUserIdAsync(currentUserId);
-        if (linked == null)
-        {
-            var user = await _userRepository.GetByIdAsync(currentUserId);
-            if (user != null && !string.IsNullOrWhiteSpace(user.Name))
-            {
-                linked = await _trainerRepository.GetByNameAsync(user.Name);
-            }
-        }
-
-        if (linked == null)
-        {
-            return ServiceResult<TrainerDto>.Failure("Профиль тренера не привязан к вашему аккаунту.", StatusCodes.Status404NotFound);
-        }
-
-        var trainer = await _trainerRepository.GetByIdTrackingAsync(linked.Id);
-        if (trainer == null)
-        {
-            return ServiceResult<TrainerDto>.Failure("Профиль тренера не найден.", StatusCodes.Status404NotFound);
-        }
-
-        trainer.Specialization = spec;
+        var previousImage = trainer.ImageUrl;
+        trainer.Specialization = specialization;
         trainer.ExperienceYears = dto.ExperienceYears;
-        if (dto.ImageUrl != null)
-        {
-            trainer.ImageUrl = dto.ImageUrl.Trim();
-        }
-        if (dto.Bio != null)
-        {
-            trainer.Bio = dto.Bio.Trim();
-        }
-
-        await _trainerRepository.SaveChangesAsync();
-
-        return ServiceResult<TrainerDto>.Success(MapToDto(trainer));
+        if (dto.ImageUrl != null) trainer.ImageUrl = dto.ImageUrl.Trim();
+        if (dto.Bio != null) trainer.Bio = dto.Bio.Trim();
+        await _trainers.SaveChangesAsync();
+        await _media.ReleaseAsync(previousImage, trainer.ImageUrl);
+        return ServiceResult<TrainerDto>.Success(await DetailsAsync(trainer, caller));
     }
 
-    public async Task<ServiceResult> DeleteAsync(int id)
+    public async Task<ServiceResult> ArchiveAsync(int id, CurrentUser caller)
     {
-        var trainer = await _trainerRepository.GetByIdWithPlansAsync(id);
-        if (trainer == null)
-        {
-            return ServiceResult.Failure($"Trainer with ID '{id}' was not found.", StatusCodes.Status404NotFound);
-        }
+        var trainer = await _trainers.GetByIdTrackingAsync(id);
+        if (trainer == null) return ServiceResult.Failure("Тренер не найден.", StatusCodes.Status404NotFound);
 
-        if (trainer.WorkoutPlans.Any())
-        {
-            return ServiceResult.Failure("Cannot delete a trainer who has existing workout plans.", StatusCodes.Status400BadRequest);
-        }
-
-        if (trainer.SessionBookings.Any(b => b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed))
+        var now = _clock.LocalNow;
+        var upcoming = await _bookings.GetUpcomingActiveAsync(null, id, DateOnly.FromDateTime(now), TimeOnly.FromDateTime(now));
+        if (upcoming.Count > 0)
         {
             return ServiceResult.Failure(
-                "Нельзя удалить тренера, у которого есть активные или ожидающие записи клиентов. Сначала отмените или перенесите их.",
-                StatusCodes.Status400BadRequest);
+                $"У тренера есть предстоящие записи ({upcoming.Count}). Сначала отмените или перенесите их.",
+                StatusCodes.Status409Conflict);
         }
 
-        await _trainerRepository.DeleteAsync(trainer);
-        await _trainerRepository.SaveChangesAsync();
-
-        return ServiceResult.Ok("Trainer deleted successfully.");
+        trainer.IsArchived = true;
+        await _audit.StageAsync(caller.Id, "trainer.archived", "Trainer", trainer.Id, trainer.Name);
+        await _trainers.SaveChangesAsync();
+        return ServiceResult.Ok("Тренер переведён в архив. История тренировок сохранена.");
     }
 
-    private async Task<ServiceResult<TrainerDto>> ValidateLinkedUserAsync(int? userId, int? excludeTrainerId)
+    public async Task<ServiceResult<TrainerDto>> RestoreAsync(int id, CurrentUser caller)
     {
-        if (!userId.HasValue)
-        {
-            return ServiceResult<TrainerDto>.Success(new TrainerDto());
-        }
-
-        var user = await _userRepository.GetByIdAsync(userId.Value);
-        if (user == null)
-        {
-            return ServiceResult<TrainerDto>.Failure($"Пользователь с ID '{userId.Value}' не найден.", StatusCodes.Status404NotFound);
-        }
-
-        if (user.Role != UserRole.Trainer)
-        {
-            return ServiceResult<TrainerDto>.Failure("К карточке тренера можно привязать только пользователя с ролью Trainer.", StatusCodes.Status400BadRequest);
-        }
-
-        var existing = await _trainerRepository.GetByUserIdAsync(userId.Value);
-        if (existing != null && (!excludeTrainerId.HasValue || existing.Id != excludeTrainerId.Value))
-        {
-            return ServiceResult<TrainerDto>.Failure("Этот аккаунт тренера уже привязан к другой карточке.", StatusCodes.Status409Conflict);
-        }
-
-        return ServiceResult<TrainerDto>.Success(new TrainerDto());
+        var trainer = await _trainers.GetByIdTrackingAsync(id);
+        if (trainer == null) return Missing();
+        trainer.IsArchived = false;
+        await _audit.StageAsync(caller.Id, "trainer.restored", "Trainer", trainer.Id, trainer.Name);
+        await _trainers.SaveChangesAsync();
+        return ServiceResult<TrainerDto>.Success(await DetailsAsync(trainer, caller));
     }
 
-    private static TrainerDto MapToDto(Trainer t) => new()
+    public async Task<ServiceResult<List<ClientDto>>> GetOwnClientsAsync(CurrentUser caller)
+    {
+        var card = await _trainers.GetByUserIdAsync(caller.Id);
+        if (card == null || card.IsArchived) return NoCard<List<ClientDto>>();
+        var clients = await _bookings.GetClientsOfTrainerAsync(card.Id);
+        return ServiceResult<List<ClientDto>>.Success(
+            clients.Select(c => new ClientDto(c.Id, c.Name, c.Email, c.PhoneNumber)).ToList());
+    }
+
+    /// <summary>A card may keep a value that has since been removed from the list.</summary>
+    private async Task<string?> ResolveForCardAsync(string requested, Trainer card) =>
+        string.Equals(requested.Trim(), card.Specialization, StringComparison.OrdinalIgnoreCase)
+            ? card.Specialization
+            : await _specializations.ResolveAsync(requested);
+
+    private static ServiceResult<TrainerDto> UnknownSpecialization() =>
+        ServiceResult<TrainerDto>.Failure("Выберите специализацию из списка.");
+
+    private async Task<ServiceResult<TrainerDto>?> CheckLinkAsync(int? userId, int? trainerId)
+    {
+        if (userId is not { } id) return null;
+        var user = await _users.GetByIdAsync(id);
+        if (user == null || user.DeletedAt != null) return ServiceResult<TrainerDto>.NotFound("Пользователь не найден.");
+        if (user.Role != UserRole.Trainer) return ServiceResult<TrainerDto>.Failure("К карточке можно привязать только аккаунт тренера.");
+        var existing = await _trainers.GetByUserIdAsync(id);
+        return existing != null && existing.Id != trainerId
+            ? ServiceResult<TrainerDto>.Conflict("Этот аккаунт уже привязан к другой карточке тренера.")
+            : null;
+    }
+
+    private async Task<TrainerDto> DetailsAsync(Trainer trainer, CurrentUser? caller) =>
+        ToDto(trainer, await _bookings.CountCompletedByTrainerAsync(trainer.Id), caller);
+
+    private static ServiceResult<TrainerDto> Missing() => ServiceResult<TrainerDto>.NotFound("Тренер не найден.");
+
+    private static ServiceResult<T> NoCard<T>() => ServiceResult<T>.NotFound("Профиль тренера не привязан к вашему аккаунту.");
+
+    private static TrainerDto ToDto(Trainer t, int completed, CurrentUser? caller) => new()
     {
         Id = t.Id,
         Name = t.Name,
@@ -247,9 +193,8 @@ public class TrainerService : ITrainerService
         ExperienceYears = t.ExperienceYears,
         ImageUrl = t.ImageUrl,
         Bio = t.Bio,
-        Rating = t.Rating,
-        SessionsCount = t.SessionsCount,
-        ReviewsCount = t.ReviewsCount,
-        UserId = t.UserId
+        CompletedSessions = completed,
+        IsArchived = t.IsArchived,
+        UserId = caller != null && (caller.IsAdmin || caller.Id == t.UserId) ? t.UserId : null
     };
 }

@@ -4,245 +4,209 @@ using Microsoft.Extensions.Logging;
 
 namespace GymManagementApi;
 
+/// <summary>What the startup seeding is allowed to create.</summary>
+/// <param name="DemoData">Demo accounts with published passwords; never enable on a public deployment.</param>
+/// <param name="AdminEmail">First administrator to create when the club has none.</param>
+/// <param name="AdminPassword">Password of that administrator.</param>
+/// <param name="Today">Current date in the club's time zone.</param>
+public sealed record SeedOptions(bool DemoData, string? AdminEmail, string? AdminPassword, DateOnly Today);
+
 public static class DataSeeder
 {
-    public static async Task SeedAsync(AppDbContext db, ILogger logger)
+    private const int MinBootstrapPasswordLength = 12;
+    private static readonly string[] PublishedDemoPasswords = { "Admin123!", "Trainer123!", "User123!" };
+
+    /// <summary>Idempotently brings reference data (and, if allowed, demo data) into the database.</summary>
+    /// <exception cref="InvalidOperationException">The bootstrap administrator settings are unusable.</exception>
+    public static async Task SeedAsync(AppDbContext db, SeedOptions options, ILogger logger)
     {
-        if (!await db.Users.AnyAsync())
+        await SeedTariffsAsync(db);
+        await SeedExercisesAsync(db, logger);
+
+        if (options.DemoData)
         {
-            logger.LogInformation("Seeding initial exam data...");
-
-            // 1. Users
-            var adminUser = new User
-            {
-                Name = "Admin User",
-                Email = "admin@gym.com",
-                PhoneNumber = "+77001000001",
-                IsPhoneVerified = true,
-                IsEmailVerified = true,
-                IsRegistrationCompleted = true,
-                TwoFactorEnabled = false,
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin123!"),
-                Role = UserRole.Admin,
-                Balance = 0m,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            var trainerUser = new User
-            {
-                Name = "Mike Trainer",
-                Email = "trainer@gym.com",
-                PhoneNumber = "+77001000002",
-                IsPhoneVerified = true,
-                IsEmailVerified = true,
-                IsRegistrationCompleted = true,
-                TwoFactorEnabled = false,
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword("Trainer123!"),
-                Role = UserRole.Trainer,
-                Balance = 0m,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            var normalUser = new User
-            {
-                Name = "John Member",
-                Email = "user@gym.com",
-                PhoneNumber = "+77001000003",
-                IsPhoneVerified = true,
-                IsEmailVerified = true,
-                IsRegistrationCompleted = true,
-                TwoFactorEnabled = false,
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword("User123!"),
-                Role = UserRole.User,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            db.Users.AddRange(adminUser, trainerUser, normalUser);
-            await db.SaveChangesAsync();
-
-            // 2. Trainers
-            var trainer1 = new Trainer
-            {
-                Name = "Mike Trainer",
-                Specialization = "Strength & Conditioning",
-                ExperienceYears = 5
-            };
-
-            var trainer2 = new Trainer
-            {
-                Name = "Viktor Stone",
-                Specialization = "Cardio & HYROX",
-                ExperienceYears = 4
-            };
-
-            db.Trainers.AddRange(trainer1, trainer2);
-            await db.SaveChangesAsync();
-
-            // 3. Comprehensive Catalog of 56 Exercises with Verified Technique Videos
-            var catalog = BuildDefaultExerciseCatalog();
-            db.Exercises.AddRange(catalog);
-            await db.SaveChangesAsync();
-
-            var benchPress = catalog.First(e => e.Name == "Bench Press");
-            var squat = catalog.First(e => e.Name == "Barbell Squat");
-            var pullUp = catalog.First(e => e.Name == "Pull-Up");
-
-            // 4. Workout Plan
-            var plan = new WorkoutPlan
-            {
-                Name = "Full Body Starter",
-                Description = "Базовая программа тренировок на все группы мышц для начинающих.",
-                TrainerId = trainer1.Id,
-                CreatedAt = DateTime.UtcNow,
-                WorkoutExercises = new List<WorkoutExercise>
-                {
-                    new() { ExerciseId = benchPress.Id, Sets = 3, Repetitions = 10 },
-                    new() { ExerciseId = squat.Id, Sets = 3, Repetitions = 8 },
-                    new() { ExerciseId = pullUp.Id, Sets = 3, Repetitions = 8 }
-                }
-            };
-
-            db.WorkoutPlans.Add(plan);
-
-            // 5. Active Membership for John Member
-            var membership = new Membership
-            {
-                UserId = normalUser.Id,
-                StartDate = DateTime.UtcNow.AddDays(-5),
-                EndDate = DateTime.UtcNow.AddDays(25),
-                Type = MembershipType.Monthly,
-                Status = MembershipStatus.Active
-            };
-
-            db.Memberships.Add(membership);
-            await db.SaveChangesAsync();
-
-            // 6. Initial Turnstile Check-In (СКУД)
-            var sampleCheckIn = new CheckIn
-            {
-                UserId = normalUser.Id,
-                CheckInTime = DateTime.UtcNow.AddHours(-2),
-                Status = "Granted",
-                Notes = "Успешный вход по абонементу (Monthly)"
-            };
-
-            db.CheckIns.Add(sampleCheckIn);
-            await db.SaveChangesAsync();
-            logger.LogInformation("Database seeded successfully with exam data.");
+            await SeedDemoAsync(db, options.Today, logger);
+        }
+        else
+        {
+            await DisableDemoCredentialsAsync(db, logger);
         }
 
-        // Ensure comprehensive catalog of exercises is populated
-        if (await db.Exercises.CountAsync() < 10)
-        {
-            logger.LogInformation("Populating comprehensive catalog of exercises...");
-            var catalog = BuildDefaultExerciseCatalog();
-
-            foreach (var ex in catalog)
-            {
-                if (!await db.Exercises.AnyAsync(e => e.Name.ToLower() == ex.Name.ToLower()))
-                {
-                    db.Exercises.Add(ex);
-                }
-            }
-            await db.SaveChangesAsync();
-            logger.LogInformation("Comprehensive catalog of exercises seeded successfully.");
-        }
-
-        // Seed initial coaching session bookings if table is empty
-        if (!await db.SessionBookings.AnyAsync())
-        {
-            var client1 = await db.Users.FirstOrDefaultAsync(u => u.Email == "user@gym.com")
-                          ?? await db.Users.FirstOrDefaultAsync(u => u.Role == UserRole.User);
-            var client2 = await db.Users.FirstOrDefaultAsync(u => u.Email == "max.athlete@gym.com")
-                          ?? client1;
-            var mikeTrainer = await db.Trainers.FirstOrDefaultAsync(t => t.Name == "Mike Trainer")
-                              ?? await db.Trainers.OrderBy(t => t.Id).FirstOrDefaultAsync();
-            var secondTrainer = await db.Trainers.OrderBy(t => t.Id).Skip(1).FirstOrDefaultAsync()
-                                ?? mikeTrainer;
-
-            if (client1 != null && mikeTrainer != null)
-            {
-                var todayStr = DateTime.UtcNow.ToString("yyyy-MM-dd");
-                var tomorrowStr = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd");
-
-                db.SessionBookings.AddRange(
-                    new SessionBooking
-                    {
-                        UserId = client1.Id,
-                        TrainerId = mikeTrainer.Id,
-                        SessionDate = todayStr,
-                        TimeSlot = "19:00",
-                        SessionType = "1on1",
-                        Status = BookingStatus.Pending,
-                        Notes = "Работа над техникой жима и взрывной силой",
-                        CreatedAt = DateTime.UtcNow
-                    },
-                    new SessionBooking
-                    {
-                        UserId = (client2 ?? client1).Id,
-                        TrainerId = mikeTrainer.Id,
-                        SessionDate = tomorrowStr,
-                        TimeSlot = "11:00",
-                        SessionType = "Biomech",
-                        Status = BookingStatus.Confirmed,
-                        Notes = "Персональная силовая тренировка 1-on-1",
-                        CreatedAt = DateTime.UtcNow
-                    },
-                    new SessionBooking
-                    {
-                        UserId = client1.Id,
-                        TrainerId = (secondTrainer ?? mikeTrainer).Id,
-                        SessionDate = tomorrowStr,
-                        TimeSlot = "16:00",
-                        SessionType = "1on1",
-                        Status = BookingStatus.Pending,
-                        Notes = "Олимпийская тяга и биомеханика приседа",
-                        CreatedAt = DateTime.UtcNow
-                    }
-                );
-                await db.SaveChangesAsync();
-                logger.LogInformation("Seeded initial coaching session bookings.");
-            }
-        }
+        await BootstrapAdminAsync(db, options, logger);
     }
 
-    public static async Task EnsureStaffInvitesSeededAsync(AppDbContext db, ILogger logger)
+    private static async Task SeedTariffsAsync(AppDbContext db)
     {
-        if (await db.StaffInvites.AnyAsync())
+        if (await db.MembershipPlans.AnyAsync()) return;
+        db.MembershipPlans.AddRange(
+            new MembershipPlan { Type = MembershipType.Monthly, Name = "STARTER", DurationMonths = 1, Price = 49m },
+            new MembershipPlan { Type = MembershipType.Quarterly, Name = "APEX PRO", DurationMonths = 3, Price = 89m },
+            new MembershipPlan { Type = MembershipType.Yearly, Name = "ELITE", DurationMonths = 12, Price = 149m });
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task SeedExercisesAsync(AppDbContext db, ILogger logger)
+    {
+        if (await db.Exercises.CountAsync() >= 10) return;
+        var existing = (await db.Exercises.Select(e => e.Name.ToLower()).ToListAsync()).ToHashSet();
+        db.Exercises.AddRange(BuildDefaultExerciseCatalog().Where(e => !existing.Contains(e.Name.ToLowerInvariant())));
+        await db.SaveChangesAsync();
+        logger.LogInformation("Exercise catalog seeded.");
+    }
+
+    private static async Task SeedDemoAsync(AppDbContext db, DateOnly today, ILogger logger)
+    {
+        if (await db.Users.AnyAsync()) return;
+        logger.LogWarning("Seeding DEMO accounts with published passwords. Never do this on a public deployment.");
+
+        var admin = DemoUser("Admin User", "admin@gym.com", "+77001000001", "Admin123!", UserRole.Admin);
+        var mike = DemoUser("Mike Trainer", "trainer@gym.com", "+77001000002", "Trainer123!", UserRole.Trainer);
+        var viktor = DemoUser("Viktor Stone", "viktor@gym.com", null, "Trainer123!", UserRole.Trainer);
+        var john = DemoUser("John Member", "user@gym.com", "+77001000003", "User123!", UserRole.User);
+        db.Users.AddRange(admin, mike, viktor, john);
+        await db.SaveChangesAsync();
+
+        var mikeCard = new Trainer { Name = mike.Name, UserId = mike.Id, Specialization = "Силовые тренировки", ExperienceYears = 5 };
+        var viktorCard = new Trainer { Name = viktor.Name, UserId = viktor.Id, Specialization = "Кардио и HYROX", ExperienceYears = 4 };
+        db.Trainers.AddRange(mikeCard, viktorCard);
+        await db.SaveChangesAsync();
+
+        var names = new[] { "Bench Press", "Barbell Squat", "Pull-Up" };
+        var exercises = await db.Exercises.Where(e => names.Contains(e.Name)).OrderBy(e => e.Id).ToListAsync();
+        var plan = new WorkoutPlan
         {
-            return;
+            Name = "Full Body Starter",
+            Description = "Базовая программа тренировок на все группы мышц для начинающих.",
+            TrainerId = mikeCard.Id,
+            WorkoutExercises = exercises.Select(e => new WorkoutExercise { ExerciseId = e.Id, Sets = 3, Repetitions = 8 }).ToList()
+        };
+        db.WorkoutPlans.Add(plan);
+
+        var pass = new Membership
+        {
+            UserId = john.Id,
+            StartDate = DateTime.UtcNow.AddDays(-5),
+            EndDate = DateTime.UtcNow.AddDays(25),
+            Type = MembershipType.Monthly,
+            Status = MembershipStatus.Active,
+            PricePaid = 49m
+        };
+        db.Memberships.Add(pass);
+        await db.SaveChangesAsync();
+
+        db.Payments.Add(new Payment
+        {
+            UserId = john.Id,
+            MembershipId = pass.Id,
+            Amount = 49m,
+            Method = PaymentMethod.Reception,
+            Description = "STARTER, 1 мес.",
+            ActorUserId = admin.Id,
+            CreatedAt = pass.StartDate
+        });
+        db.WorkoutPlanAssignments.Add(new WorkoutPlanAssignment { WorkoutPlanId = plan.Id, UserId = john.Id, AssignedByUserId = mike.Id });
+        db.CheckIns.Add(new CheckIn
+        {
+            UserId = john.Id,
+            CheckInTime = DateTime.UtcNow.AddHours(-2),
+            Status = CheckInStatus.Granted,
+            Notes = "Вход по абонементу (Monthly)"
+        });
+        db.SessionBookings.AddRange(
+            DemoBooking(john.Id, mikeCard.Id, today.AddDays(1), 11, BookingStatus.Confirmed, "Персональная силовая тренировка"),
+            DemoBooking(john.Id, viktorCard.Id, today.AddDays(2), 16, BookingStatus.Pending, "Олимпийская тяга и техника приседа"));
+        db.StaffInvites.Add(new StaffInvite
+        {
+            Code = "APEX-COACH-2026",
+            Role = UserRole.Trainer,
+            Note = "Демо-инвайт для регистрации тренеров",
+            MaxUses = 25,
+            CreatedByUserId = admin.Id,
+            CreatedByName = admin.Name,
+            ExpiresAt = DateTime.UtcNow.AddYears(1)
+        });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Blocks accounts that still use a password published in this repository and revokes demo invites.</summary>
+    private static async Task DisableDemoCredentialsAsync(AppDbContext db, ILogger logger)
+    {
+        var suspects = await db.Users.Where(u => u.Email.ToLower().EndsWith("@gym.com") && !u.IsBlocked).ToListAsync();
+        foreach (var user in suspects)
+        {
+            if (user.PasswordHash.Length == 0 || !PublishedDemoPasswords.Any(p => BCrypt.Net.BCrypt.Verify(p, user.PasswordHash))) continue;
+            user.IsBlocked = true;
+            user.RevokeTokens();
+            logger.LogWarning("Blocked account {UserId} ({Email}): it still uses a published demo password.", user.Id, user.Email);
         }
 
-        var admin = await db.Users.FirstOrDefaultAsync(u => u.Role == UserRole.Admin);
-        db.StaffInvites.AddRange(
-            new StaffInvite
-            {
-                Code = "APEX-COACH-2026",
-                Role = UserRole.Trainer,
-                Note = "Демо-инвайт для регистрации новых тренеров клуба",
-                MaxUses = 25,
-                UsedCount = 0,
-                IsActive = true,
-                CreatedByUserId = admin?.Id,
-                CreatedByName = admin?.Name ?? "Admin User",
-                CreatedAt = DateTime.UtcNow
-            },
-            new StaffInvite
-            {
-                Code = "APEX-ADMIN-2026",
-                Role = UserRole.Admin,
-                Note = "Мастер-инвайт для регистрации администраторов клуба (демо)",
-                MaxUses = 10,
-                UsedCount = 0,
-                IsActive = true,
-                CreatedByUserId = admin?.Id,
-                CreatedByName = admin?.Name ?? "Admin User",
-                CreatedAt = DateTime.UtcNow
-            });
+        var invites = await db.StaffInvites.Where(i => i.IsActive && i.Code.StartsWith("APEX-")).ToListAsync();
+        foreach (var invite in invites)
+        {
+            invite.IsActive = false;
+            logger.LogWarning("Deactivated published demo invite {InviteId}.", invite.Id);
+        }
 
         await db.SaveChangesAsync();
-        logger.LogInformation("Seeded initial staff invites (Trainer & Admin).");
     }
+
+    private static async Task BootstrapAdminAsync(AppDbContext db, SeedOptions options, ILogger logger)
+    {
+        if (await db.Users.AnyAsync(u => u.Role == UserRole.Admin && !u.IsBlocked && u.DeletedAt == null)) return;
+
+        var email = options.AdminEmail?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(options.AdminPassword))
+        {
+            logger.LogWarning("The club has no active administrator. Set Bootstrap:AdminEmail and Bootstrap:AdminPassword.");
+            return;
+        }
+        if (options.AdminPassword.Length < MinBootstrapPasswordLength || PublishedDemoPasswords.Contains(options.AdminPassword))
+        {
+            throw new InvalidOperationException($"Bootstrap:AdminPassword must be a unique password of at least {MinBootstrapPasswordLength} characters.");
+        }
+        if (await db.Users.AnyAsync(u => u.Email.ToLower() == email))
+        {
+            throw new InvalidOperationException("Bootstrap:AdminEmail belongs to an existing account; choose another address.");
+        }
+
+        db.Users.Add(new User
+        {
+            Name = "Администратор",
+            Email = email,
+            IsEmailVerified = true,
+            IsRegistrationCompleted = true,
+            // Off so that the first sign-in works before e-mail delivery is verified.
+            TwoFactorEnabled = false,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(options.AdminPassword),
+            Role = UserRole.Admin
+        });
+        await db.SaveChangesAsync();
+        logger.LogWarning("Bootstrap administrator created. Enable two-factor sign-in in the profile and remove Bootstrap:AdminPassword.");
+    }
+
+    private static User DemoUser(string name, string email, string? phone, string password, UserRole role) => new()
+    {
+        Name = name,
+        Email = email,
+        PhoneNumber = phone,
+        IsPhoneVerified = phone != null,
+        IsEmailVerified = true,
+        IsRegistrationCompleted = true,
+        TwoFactorEnabled = false,
+        PasswordHash = BCrypt.Net.BCrypt.HashPassword(password),
+        Role = role,
+        TrainerApprovalStatus = role == UserRole.Trainer ? TrainerApprovalStatus.Approved : TrainerApprovalStatus.None
+    };
+
+    private static SessionBooking DemoBooking(int userId, int trainerId, DateOnly date, int hour, BookingStatus status, string notes) => new()
+    {
+        UserId = userId,
+        TrainerId = trainerId,
+        SessionDate = date,
+        TimeSlot = new TimeOnly(hour, 0),
+        Status = status,
+        Notes = notes
+    };
 
     private static List<Exercise> BuildDefaultExerciseCatalog() =>
     [

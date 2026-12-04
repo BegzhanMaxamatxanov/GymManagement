@@ -1,3 +1,4 @@
+# Settings come from the environment or a local .env file (see .env.example).
 services:
   postgres:
     image: postgres:16-alpine
@@ -6,9 +7,9 @@ services:
     environment:
       POSTGRES_DB: gymdb
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"
     ports:
-      - "${POSTGRES_PORT:-5438}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5438}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,13 +25,19 @@ services:
     container_name: gym_management_api
     restart: always
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=gymdb;Username=postgres;Password=postgres"
-      Jwt__Key: "SuperSecretKeyForGymManagementApiExamTesting12345!"
-      Jwt__Issuer: "GymManagementApi"
-      Jwt__Audience: "GymManagementApi"
-      Jwt__ExpiresInMinutes: "120"
+      ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT:-Production}"
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "${BEHIND_PROXY:-false}"
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=gymdb;Username=postgres;Password=${POSTGRES_PASSWORD:-postgres}"
+      # Required outside Development: the application refuses to start without them.
+      Jwt__Key: "${JWT_KEY:-}"
+      Otp__Key: "${OTP_KEY:-}"
+      Bootstrap__AdminEmail: "${BOOTSTRAP_ADMIN_EMAIL:-}"
+      Bootstrap__AdminPassword: "${BOOTSTRAP_ADMIN_PASSWORD:-}"
+      EmailSmtp__Username: "${EMAIL_SMTP_USERNAME:-}"
+      EmailSmtp__FromEmail: "${EMAIL_FROM:-}"
       EmailSmtp__Password: "${EMAIL_SMTP_PASSWORD:-}"
+    volumes:
+      - uploads:/app/wwwroot/uploads
     ports:
       - "${API_PORT:-5100}:8080"
     depends_on:
@@ -39,3 +46,4 @@ services:
 
 volumes:
   postgres_data:
+  uploads:

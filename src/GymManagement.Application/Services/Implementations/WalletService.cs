@@ -1,147 +1,101 @@
+using System.Globalization;
 using GymManagementApi.DTOs;
 using GymManagementApi.Models;
+using GymManagementApi.Options;
 using GymManagementApi.Repositories.Interfaces;
+using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
-using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Options;
 
 namespace GymManagementApi.Services.Implementations;
 
 public class WalletService : IWalletService
 {
-    private readonly IUserRepository _userRepository;
-    private readonly IWalletRepository _walletRepository;
+    private const decimal MaxTopUp = 10_000m;
+    private const decimal MaxBalance = 99_999_999.99m;
 
-    public WalletService(IUserRepository userRepository, IWalletRepository walletRepository)
+    private readonly IUserRepository _users;
+    private readonly IWalletRepository _wallet;
+    private readonly INotificationService _notifications;
+    private readonly IAuditService _audit;
+    private readonly IClubClock _clock;
+    private readonly ClubOptions _club;
+
+    public WalletService(IUserRepository users, IWalletRepository wallet, INotificationService notifications,
+        IAuditService audit, IClubClock clock, IOptions<ClubOptions> club)
     {
-        _userRepository = userRepository;
-        _walletRepository = walletRepository;
+        _users = users;
+        _wallet = wallet;
+        _notifications = notifications;
+        _audit = audit;
+        _clock = clock;
+        _club = club.Value;
     }
 
     public async Task<ServiceResult<WalletDto>> GetWalletAsync(int userId)
     {
-        var user = await _userRepository.GetByIdAsync(userId);
-        if (user == null)
-        {
-            return ServiceResult<WalletDto>.Failure("User not found.", StatusCodes.Status404NotFound);
-        }
-
-        var transactions = await _walletRepository.GetTransactionsByUserIdAsync(user.Id, 30);
-
-        return ServiceResult<WalletDto>.Success(new WalletDto
-        {
-            Balance = user.Balance,
-            Transactions = transactions.Select(MapTransactionToDto).ToList()
-        });
+        var user = await _users.GetByIdAsync(userId);
+        return user == null
+            ? ServiceResult<WalletDto>.NotFound("Пользователь не найден.")
+            : ServiceResult<WalletDto>.Success(await BuildAsync(user));
     }
 
-    public Task<ServiceResult<WalletDto>> TopUpAsync(int userId, TopUpWalletDto dto) =>
-        TopUpInternalAsync(userId, dto, requireClientRole: false, isAdminReception: false);
-
-    public Task<ServiceResult<WalletDto>> AdminTopUpAsync(int targetUserId, TopUpWalletDto dto) =>
-        TopUpInternalAsync(targetUserId, dto, requireClientRole: true, isAdminReception: true);
-
-    private async Task<ServiceResult<WalletDto>> TopUpInternalAsync(int userId, TopUpWalletDto dto, bool requireClientRole, bool isAdminReception)
+    public async Task<ServiceResult<WalletDto>> TopUpAsync(int targetUserId, TopUpWalletDto dto, int actorUserId)
     {
-        if (dto.Amount < 1m || dto.Amount > 10000m)
+        if (dto.Amount < 1m || dto.Amount > MaxTopUp)
         {
-            return ServiceResult<WalletDto>.Failure("Сумма пополнения должна быть от $1 до $10,000.", StatusCodes.Status400BadRequest);
+            return ServiceResult<WalletDto>.Failure($"Сумма пополнения должна быть от 1 до {MaxTopUp:0}.");
         }
-
         if (decimal.Round(dto.Amount, 2) != dto.Amount)
         {
-            return ServiceResult<WalletDto>.Failure("Сумма пополнения должна содержать не более 2 знаков после запятой.", StatusCodes.Status400BadRequest);
+            return ServiceResult<WalletDto>.Failure("Сумма пополнения должна содержать не более 2 знаков после запятой.");
         }
 
-        return await _userRepository.ExecuteInTransactionAsync(async () =>
+        var note = dto.Description?.Trim();
+        if (note is { Length: > 200 }) note = note[..200];
+        var amount = _club.CurrencySymbol + dto.Amount.ToString("0.##", CultureInfo.InvariantCulture);
+
+        User? client = null;
+        var result = await _users.ExecuteInTransactionAsync(async () =>
         {
-            var user = await _userRepository.GetByIdForUpdateAsync(userId);
-            if (user == null)
-            {
-                return ServiceResult<WalletDto>.Failure("User not found.", StatusCodes.Status404NotFound);
-            }
-
-            if (requireClientRole && user.Role != UserRole.User)
-            {
-                return ServiceResult<WalletDto>.Failure("Пополнять кошелёк можно только клиентам клуба.", StatusCodes.Status400BadRequest);
-            }
-
-            if (user.Balance + dto.Amount > 99999999.99m)
-            {
-                return ServiceResult<WalletDto>.Failure("Превышен максимально допустимый баланс кошелька.", StatusCodes.Status400BadRequest);
-            }
+            var user = await _users.GetByIdForUpdateAsync(targetUserId);
+            if (user == null || user.DeletedAt != null) return ServiceResult<WalletDto>.NotFound("Клиент не найден.");
+            if (user.Role != UserRole.User) return ServiceResult<WalletDto>.Failure("Пополнять кошелёк можно только клиентам клуба.");
+            if (user.Balance + dto.Amount > MaxBalance) return ServiceResult<WalletDto>.Failure("Превышен максимальный баланс кошелька.");
 
             user.Balance += dto.Amount;
-
-            var methodMask = FormatPaymentMethodMask(dto.PaymentMethod, dto.CardNumber);
-            var rawNote = dto.Description?.Trim();
-            if (rawNote != null && rawNote.Length > 200)
-            {
-                rawNote = rawNote[..200];
-            }
-
-            var isGenericNote = string.IsNullOrWhiteSpace(rawNote) ||
-                                rawNote.StartsWith("Top-Up via ", StringComparison.OrdinalIgnoreCase);
-
-            var baseLabel = isAdminReception ? "Пополнение на ресепшене (Админ)" : "Пополнение баланса";
-            var txDescription = isGenericNote
-                ? $"{baseLabel}{methodMask}"
-                : $"{baseLabel}{methodMask} — {rawNote}";
-
-            var tx = new WalletTransaction
+            await _wallet.AddTransactionAsync(new WalletTransaction
             {
                 UserId = user.Id,
                 Amount = dto.Amount,
-                Description = txDescription,
-                Type = "TopUp",
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await _walletRepository.AddTransactionAsync(tx);
-            await _walletRepository.SaveChangesAsync();
-
-            var recentTxs = await _walletRepository.GetTransactionsByUserIdAsync(user.Id, 30);
-
-            return ServiceResult<WalletDto>.Success(new WalletDto
-            {
-                Balance = user.Balance,
-                Transactions = recentTxs.Select(MapTransactionToDto).ToList()
+                Description = string.IsNullOrEmpty(note) ? "Пополнение на ресепшене" : note,
+                Type = WalletTransactionType.TopUp,
+                ActorUserId = actorUserId,
+                CreatedAt = _clock.UtcNow
             });
+            await _notifications.StageAsync(user.Id, "Кошелёк пополнен", $"Зачислено {amount}.");
+            await _audit.StageAsync(actorUserId, "wallet.topup", "User", user.Id, amount);
+            await _wallet.SaveChangesAsync();
+            client = user;
+            return ServiceResult<WalletDto>.Success(await BuildAsync(user));
         }, r => r.IsSuccess);
+
+        if (result.IsSuccess) await _notifications.SendEmailAsync(client, "кошелёк пополнен", $"Зачислено {amount}.");
+        return result;
     }
 
-    private static string FormatPaymentMethodMask(string? paymentMethod, string? cardNumber)
+    private async Task<WalletDto> BuildAsync(User user) => new()
     {
-        var normalized = (paymentMethod ?? "Card").Trim().ToLowerInvariant();
-        if (normalized == "card")
-        {
-            var digits = new string((cardNumber ?? string.Empty).Where(char.IsDigit).ToArray());
-            return digits.Length >= 4
-                ? $" (•••• {digits[^4..]})"
-                : " (Банковская карта)";
-        }
-
-        if (normalized == "qr")
-        {
-            return " (QR / СБП)";
-        }
-
-        if (normalized is "pay" or "applepay" or "googlepay")
-        {
-            return " (Apple Pay / Google Pay)";
-        }
-
-        if (string.IsNullOrWhiteSpace(paymentMethod)) return " (Card)";
-        var custom = paymentMethod.Trim();
-        if (custom.Length > 50) custom = custom[..50];
-        return $" ({custom})";
-    }
-
-    private static WalletTransactionDto MapTransactionToDto(WalletTransaction t) => new()
-    {
-        Id = t.Id,
-        Amount = t.Amount,
-        Description = t.Description,
-        Type = t.Type,
-        CreatedAt = t.CreatedAt
+        Balance = user.Balance,
+        Transactions = (await _wallet.GetTransactionsByUserIdAsync(user.Id, 30))
+            .Select(t => new WalletTransactionDto
+            {
+                Id = t.Id,
+                Amount = t.Amount,
+                Description = t.Description,
+                Type = t.Type.ToString(),
+                CreatedAt = UtcDates.Normalize(t.CreatedAt)
+            })
+            .ToList()
     };
 }
