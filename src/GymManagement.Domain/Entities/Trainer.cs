@@ -11,6 +11,8 @@ public class Trainer
     public double Rating { get; set; } = 4.9;
     public int SessionsCount { get; set; } = 120;
     public int ReviewsCount { get; set; } = 45;
+    public int? UserId { get; set; }
 
     public List<WorkoutPlan> WorkoutPlans { get; set; } = new();
+    public List<SessionBooking> SessionBookings { get; set; } = new();
 }

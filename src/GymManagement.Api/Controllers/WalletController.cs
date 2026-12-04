@@ -23,6 +23,7 @@ public class WalletController : ControllerBase
         int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
 
     [HttpGet]
+    [Authorize(Roles = "User")]
     public async Task<ActionResult<WalletDto>> GetWallet()
     {
         var result = await _walletService.GetWalletAsync(CurrentUserId);
@@ -35,9 +36,23 @@ public class WalletController : ControllerBase
     }
 
     [HttpPost("topup")]
+    [Authorize(Roles = "User")]
     public async Task<ActionResult<WalletDto>> TopUp([FromBody] TopUpWalletDto dto)
     {
         var result = await _walletService.TopUpAsync(CurrentUserId, dto);
+        if (!result.IsSuccess)
+        {
+            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Top up failed."));
+        }
+
+        return Ok(result.Data);
+    }
+
+    [HttpPost("admin-topup/{userId:int}")]
+    [Authorize(Roles = "Admin")]
+    public async Task<ActionResult<WalletDto>> AdminTopUp(int userId, [FromBody] TopUpWalletDto dto)
+    {
+        var result = await _walletService.AdminTopUpAsync(userId, dto);
         if (!result.IsSuccess)
         {
             return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Top up failed."));

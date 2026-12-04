@@ -41,7 +41,7 @@ public class ExercisesController : ControllerBase
     }
 
     [HttpPost]
-    [AllowAnonymous]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<ExerciseDto>> Create([FromBody] CreateExerciseDto dto)
     {
         var result = await _exerciseService.CreateAsync(dto);
@@ -54,7 +54,7 @@ public class ExercisesController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [AllowAnonymous]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<ExerciseDto>> Update(int id, [FromBody] UpdateExerciseDto dto)
     {
         var result = await _exerciseService.UpdateAsync(id, dto);
@@ -67,7 +67,7 @@ public class ExercisesController : ControllerBase
     }
 
     [HttpPut("{id:int}/media")]
-    [AllowAnonymous]
+    [Authorize(Roles = "Admin,Trainer")]
     public async Task<ActionResult<ExerciseDto>> UpdateMedia(int id, [FromBody] UpdateExerciseMediaDto dto)
     {
         var result = await _exerciseService.UpdateMediaAsync(id, dto);

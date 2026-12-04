@@ -19,7 +19,12 @@ public class JwtService : IJwtService
 
     public string GenerateToken(User user)
     {
-        var key = _configuration["Jwt:Key"] ?? "SuperSecretKeyForGymManagementApiExamTesting12345!";
+        var key = _configuration["Jwt:Key"];
+        if (string.IsNullOrWhiteSpace(key) || key.Length < 32)
+        {
+            throw new InvalidOperationException("Jwt:Key configuration is missing or must be at least 32 characters.");
+        }
+
         var issuer = _configuration["Jwt:Issuer"] ?? "GymManagementApi";
         var audience = _configuration["Jwt:Audience"] ?? "GymManagementApi";
         var expiryMinutes = int.TryParse(_configuration["Jwt:ExpiresInMinutes"], out var minutes) ? minutes : 120;

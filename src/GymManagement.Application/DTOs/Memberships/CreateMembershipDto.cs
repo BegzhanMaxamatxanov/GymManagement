@@ -8,4 +8,5 @@ public class CreateMembershipDto
     public DateTime StartDate { get; set; }
     public DateTime EndDate { get; set; }
     public MembershipType Type { get; set; }
+    public bool PayAtReception { get; set; } = false;
 }

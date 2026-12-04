@@ -49,13 +49,23 @@ public class ExerciseService : IExerciseService
             return ServiceResult<ExerciseDto>.Failure(firstError, StatusCodes.Status400BadRequest, validation.ToDictionary());
         }
 
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
+        }
+
+        if (!MediaUrlValidator.IsSafeVideoUrl(dto.VideoUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe video URL.", StatusCodes.Status400BadRequest);
+        }
+
         var exercise = new Exercise
         {
             Name = dto.Name.Trim(),
             Description = dto.Description.Trim(),
             MuscleGroup = dto.MuscleGroup.Trim(),
-            VideoUrl = dto.VideoUrl.Trim(),
-            ImageUrl = (dto.ImageUrl ?? "").Trim()
+            VideoUrl = (dto.VideoUrl ?? string.Empty).Trim(),
+            ImageUrl = (dto.ImageUrl ?? string.Empty).Trim()
         };
 
         await _exerciseRepository.AddAsync(exercise);
@@ -73,6 +83,16 @@ public class ExerciseService : IExerciseService
             return ServiceResult<ExerciseDto>.Failure(firstError, StatusCodes.Status400BadRequest, validation.ToDictionary());
         }
 
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
+        }
+
+        if (!MediaUrlValidator.IsSafeVideoUrl(dto.VideoUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe video URL.", StatusCodes.Status400BadRequest);
+        }
+
         var exercise = await _exerciseRepository.GetByIdTrackingAsync(id);
         if (exercise == null)
         {
@@ -82,13 +102,12 @@ public class ExerciseService : IExerciseService
         exercise.Name = dto.Name.Trim();
         exercise.Description = dto.Description.Trim();
         exercise.MuscleGroup = dto.MuscleGroup.Trim();
-        exercise.VideoUrl = dto.VideoUrl.Trim();
+        exercise.VideoUrl = (dto.VideoUrl ?? string.Empty).Trim();
         if (!string.IsNullOrWhiteSpace(dto.ImageUrl))
         {
             exercise.ImageUrl = dto.ImageUrl.Trim();
         }
 
-        await _exerciseRepository.UpdateAsync(exercise);
         await _exerciseRepository.SaveChangesAsync();
 
         return ServiceResult<ExerciseDto>.Success(MapToDto(exercise));
@@ -96,6 +115,16 @@ public class ExerciseService : IExerciseService
 
     public async Task<ServiceResult<ExerciseDto>> UpdateMediaAsync(int id, UpdateExerciseMediaDto dto)
     {
+        if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe image URL.", StatusCodes.Status400BadRequest);
+        }
+
+        if (!MediaUrlValidator.IsSafeVideoUrl(dto.VideoUrl))
+        {
+            return ServiceResult<ExerciseDto>.Failure("Invalid or unsafe video URL.", StatusCodes.Status400BadRequest);
+        }
+
         var exercise = await _exerciseRepository.GetByIdTrackingAsync(id);
         if (exercise == null)
         {
@@ -112,7 +141,6 @@ public class ExerciseService : IExerciseService
             exercise.VideoUrl = dto.VideoUrl.Trim();
         }
 
-        await _exerciseRepository.UpdateAsync(exercise);
         await _exerciseRepository.SaveChangesAsync();
 
         return ServiceResult<ExerciseDto>.Success(MapToDto(exercise));
@@ -162,8 +190,8 @@ public class ExerciseService : IExerciseService
     private static string CalculateEquipment(string name)
     {
         var n = name.ToLowerInvariant();
-        if (n.Contains("barbell") || n.Contains("deadlift") || (n.Contains("squat") && !n.Contains("bodyweight") && !n.Contains("goblet"))) return "Barbell";
         if (n.Contains("dumbbell") || n.Contains("goblet") || n.Contains("kettlebell")) return "Dumbbell";
+        if (n.Contains("barbell") || n.Contains("deadlift") || (n.Contains("squat") && !n.Contains("bodyweight"))) return "Barbell";
         if (n.Contains("cable") || n.Contains("pulldown") || n.Contains("pushdown") || n.Contains("crossover")) return "Cable";
         if (n.Contains("machine") || n.Contains("leg press") || n.Contains("pec deck") || n.Contains("hack") || n.Contains("bike") || n.Contains("rower")) return "Machine";
         return "Bodyweight";

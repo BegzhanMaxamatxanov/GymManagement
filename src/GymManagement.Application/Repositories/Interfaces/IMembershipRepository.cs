@@ -10,6 +10,7 @@ public interface IMembershipRepository
     Task<Membership?> GetActiveByUserIdAsync(int userId, DateTime now);
     Task<Membership?> GetFrozenByUserIdAsync(int userId);
     Task<List<Membership>> GetActiveListByUserIdAsync(int userId, DateTime now);
+    Task<List<Membership>> GetActiveOrFrozenListByUserIdAsync(int userId);
     Task AutoExpireAsync(int? userId, DateTime now);
     Task<bool> HasOtherActiveMembershipAsync(int userId, int excludeId, DateTime now);
     Task AddAsync(Membership membership);

@@ -26,10 +26,10 @@ public class CheckInsController : ControllerBase
         User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
 
     [HttpPost]
-    [Authorize]
-    public async Task<ActionResult<CheckInDto>> CheckIn([FromBody] CreateCheckInDto dto)
+    [Authorize(Roles = "User,Admin")]
+    public async Task<ActionResult<CheckInDto>> CheckIn([FromBody] CreateCheckInDto? dto = null)
     {
-        var result = await _checkInService.ProcessCheckInAsync(dto, CurrentUserId, CurrentUserRole);
+        var result = await _checkInService.ProcessCheckInAsync(dto ?? new CreateCheckInDto(), CurrentUserId, CurrentUserRole);
         if (!result.IsSuccess)
         {
             return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Check-in failed."));
@@ -39,7 +39,7 @@ public class CheckInsController : ControllerBase
     }
 
     [HttpGet]
-    [Authorize]
+    [Authorize(Roles = "User,Admin")]
     public async Task<ActionResult<IEnumerable<CheckInDto>>> GetHistory()
     {
         var history = await _checkInService.GetHistoryAsync(CurrentUserId, CurrentUserRole);

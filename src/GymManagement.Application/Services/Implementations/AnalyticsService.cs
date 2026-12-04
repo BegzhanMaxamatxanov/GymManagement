@@ -13,6 +13,8 @@ public class AnalyticsService : IAnalyticsService
     private readonly IWorkoutPlanRepository _workoutPlanRepository;
     private readonly IExerciseRepository _exerciseRepository;
     private readonly ITrainerRepository _trainerRepository;
+    private readonly IBookingRepository _bookingRepository;
+    private readonly IWalletRepository _walletRepository;
 
     public AnalyticsService(
         IUserRepository userRepository,
@@ -20,7 +22,9 @@ public class AnalyticsService : IAnalyticsService
         ICheckInRepository checkInRepository,
         IWorkoutPlanRepository workoutPlanRepository,
         IExerciseRepository exerciseRepository,
-        ITrainerRepository trainerRepository)
+        ITrainerRepository trainerRepository,
+        IBookingRepository bookingRepository,
+        IWalletRepository walletRepository)
     {
         _userRepository = userRepository;
         _membershipRepository = membershipRepository;
@@ -28,12 +32,16 @@ public class AnalyticsService : IAnalyticsService
         _workoutPlanRepository = workoutPlanRepository;
         _exerciseRepository = exerciseRepository;
         _trainerRepository = trainerRepository;
+        _bookingRepository = bookingRepository;
+        _walletRepository = walletRepository;
     }
 
     public async Task<AnalyticsSummaryDto> GetSummaryAsync()
     {
         var now = DateTime.UtcNow;
+        await _membershipRepository.AutoExpireAsync(null, now);
         var startOfToday = new DateTime(now.Year, now.Month, now.Day, 0, 0, 0, DateTimeKind.Utc);
+        var todayDateStr = now.ToString("yyyy-MM-dd");
 
         var totalMembers = await _userRepository.CountByRoleAsync(UserRole.User);
         var activeMemberships = await _membershipRepository.CountActiveAsync(now);
@@ -41,8 +49,15 @@ public class AnalyticsService : IAnalyticsService
         var todayCheckIns = await _checkInRepository.CountTodayGrantedAsync(startOfToday);
         var totalWorkoutPlans = await _workoutPlanRepository.CountAsync();
         var totalExercises = await _exerciseRepository.CountAsync();
+        var totalBookings = await _bookingRepository.CountAsync();
+        var pendingBookings = await _bookingRepository.CountPendingAsync();
+        var todayBookings = await _bookingRepository.CountByDateAsync(todayDateStr);
+        var totalRevenue = await _walletRepository.GetTotalSpentRevenueAsync();
 
-        var topTrainer = await _trainerRepository.GetTopTrainerByWorkoutPlansAsync();
+        var topByBookings = await _bookingRepository.GetTopTrainerByBookingsAsync();
+        var topByPlans = await _trainerRepository.GetTopTrainerByWorkoutPlansAsync();
+
+        var topTrainerName = topByBookings?.TrainerName ?? topByPlans?.TrainerName ?? "Нет данных";
 
         return new AnalyticsSummaryDto
         {
@@ -52,8 +67,13 @@ public class AnalyticsService : IAnalyticsService
             TodayCheckIns = todayCheckIns,
             TotalWorkoutPlans = totalWorkoutPlans,
             TotalExercises = totalExercises,
-            TopTrainerName = topTrainer?.TrainerName ?? "Нет программ",
-            TopTrainerPlansCount = topTrainer?.PlansCount ?? 0
+            TopTrainerName = topTrainerName,
+            TopTrainerPlansCount = topByPlans?.PlansCount ?? 0,
+            TotalBookings = totalBookings,
+            PendingBookings = pendingBookings,
+            TodayBookings = todayBookings,
+            TotalRevenue = totalRevenue,
+            TopTrainerBookingsCount = topByBookings?.BookingsCount ?? 0
         };
     }
 }

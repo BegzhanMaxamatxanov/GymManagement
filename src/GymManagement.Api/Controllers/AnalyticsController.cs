@@ -17,7 +17,7 @@ public class AnalyticsController : ControllerBase
     }
 
     [HttpGet("summary")]
-    [Authorize(Roles = "Admin,Trainer")]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<AnalyticsSummaryDto>> GetSummary()
     {
         var summary = await _analyticsService.GetSummaryAsync();

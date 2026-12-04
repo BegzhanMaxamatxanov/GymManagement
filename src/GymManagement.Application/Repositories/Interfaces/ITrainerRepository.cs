@@ -6,7 +6,10 @@ public interface ITrainerRepository
 {
     Task<IEnumerable<Trainer>> GetAllAsync();
     Task<Trainer?> GetByIdAsync(int id);
+    Task<Trainer?> GetByIdTrackingAsync(int id);
     Task<Trainer?> GetByIdWithPlansAsync(int id);
+    Task<Trainer?> GetByUserIdAsync(int userId);
+    Task<Trainer?> GetByNameAsync(string name);
     Task AddAsync(Trainer trainer);
     Task UpdateAsync(Trainer trainer);
     Task DeleteAsync(Trainer trainer);

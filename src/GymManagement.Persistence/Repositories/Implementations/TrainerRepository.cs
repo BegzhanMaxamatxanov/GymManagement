@@ -23,11 +23,35 @@ public class TrainerRepository : ITrainerRepository
         return await _context.Trainers.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id);
     }
 
+    public async Task<Trainer?> GetByIdTrackingAsync(int id)
+    {
+        return await _context.Trainers.FirstOrDefaultAsync(t => t.Id == id);
+    }
+
     public async Task<Trainer?> GetByIdWithPlansAsync(int id)
     {
-        return await _context.Trainers
+        return await _trainerWithRelationsQuery(id);
+    }
+
+    private Task<Trainer?> _trainerWithRelationsQuery(int id) =>
+        _context.Trainers
             .Include(t => t.WorkoutPlans)
+            .Include(t => t.SessionBookings)
             .FirstOrDefaultAsync(t => t.Id == id);
+
+    public async Task<Trainer?> GetByUserIdAsync(int userId)
+    {
+        return await _context.Trainers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(t => t.UserId == userId);
+    }
+
+    public async Task<Trainer?> GetByNameAsync(string name)
+    {
+        var normalized = name.Trim().ToLower();
+        return await _context.Trainers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Name.ToLower() == normalized);
     }
 
     public async Task AddAsync(Trainer trainer)
@@ -63,6 +87,7 @@ public class TrainerRepository : ITrainerRepository
             .GroupBy(w => w.TrainerId)
             .Select(g => new { TrainerId = g.Key, Count = g.Count() })
             .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.TrainerId)
             .FirstOrDefaultAsync();
 
         if (top == null) return null;

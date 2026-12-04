@@ -31,35 +31,50 @@ public class CheckInService : ICheckInService
             return ServiceResult<CheckInDto>.Failure($"User with ID '{targetUserId}' not found.", StatusCodes.Status404NotFound);
         }
 
-        var now = DateTime.UtcNow;
-
-        var frozenMembership = await _membershipRepository.GetFrozenByUserIdAsync(targetUserId);
-        if (frozenMembership != null)
+        if (user.Role != UserRole.User)
         {
-            var deniedLog = new CheckIn
-            {
-                UserId = targetUserId,
-                CheckInTime = now,
-                Status = "Denied",
-                Notes = "Доступ запрещен: абонемент временно заморожен."
-            };
-            await _checkInRepository.AddAsync(deniedLog);
-            await _checkInRepository.SaveChangesAsync();
-
             return ServiceResult<CheckInDto>.Failure(
-                "Доступ в зал закрыт: ваш абонемент заморожен (на 14 дней). Нажмите «РАЗМОРОЗИТЬ» в личном кабинете для входа.",
+                "Турникет по абонементу предназначен для клиентов клуба. Персонал проходит по служебному пропуску.",
                 StatusCodes.Status400BadRequest);
         }
+
+        var now = DateTime.UtcNow;
+        await _membershipRepository.AutoExpireAsync(targetUserId, now);
+
+        var gate = dto.Gate?.Trim();
+        if (gate != null && gate.Length > 100)
+        {
+            gate = gate[..100];
+        }
+        var gateSuffix = !string.IsNullOrWhiteSpace(gate) ? $" • {gate}" : string.Empty;
 
         var activeMembership = await _membershipRepository.GetActiveByUserIdAsync(targetUserId, now);
         if (activeMembership == null)
         {
+            var frozenMembership = await _membershipRepository.GetFrozenByUserIdAsync(targetUserId);
+            if (frozenMembership != null)
+            {
+                var deniedFrozenLog = new CheckIn
+                {
+                    UserId = targetUserId,
+                    CheckInTime = now,
+                    Status = "Denied",
+                    Notes = $"Доступ запрещен: абонемент временно заморожен.{gateSuffix}"
+                };
+                await _checkInRepository.AddAsync(deniedFrozenLog);
+                await _checkInRepository.SaveChangesAsync();
+
+                return ServiceResult<CheckInDto>.Failure(
+                    "Доступ в зал закрыт: ваш абонемент заморожен (на 14 дней). Нажмите «РАЗМОРОЗИТЬ» в личном кабинете для входа.",
+                    StatusCodes.Status400BadRequest);
+            }
+
             var deniedLog = new CheckIn
             {
                 UserId = targetUserId,
                 CheckInTime = now,
                 Status = "Denied",
-                Notes = "Доступ запрещен: нет активного абонемента или срок действия истек."
+                Notes = $"Доступ запрещен: нет активного абонемента или срок действия истек.{gateSuffix}"
             };
             await _checkInRepository.AddAsync(deniedLog);
             await _checkInRepository.SaveChangesAsync();
@@ -74,7 +89,7 @@ public class CheckInService : ICheckInService
             UserId = targetUserId,
             CheckInTime = now,
             Status = "Granted",
-            Notes = $"Успешный вход по абонементу ({activeMembership.Type})"
+            Notes = $"Успешный вход по абонементу ({activeMembership.Type}){gateSuffix}"
         };
 
         await _checkInRepository.AddAsync(checkIn);

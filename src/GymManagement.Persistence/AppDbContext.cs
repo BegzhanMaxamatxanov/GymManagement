@@ -1,9 +1,5 @@
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
 using GymManagementApi.Models;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Tokens;
 
 namespace GymManagementApi;
 
@@ -21,6 +17,9 @@ public class AppDbContext : DbContext
     public DbSet<Membership> Memberships => Set<Membership>();
     public DbSet<CheckIn> CheckIns => Set<CheckIn>();
     public DbSet<WalletTransaction> WalletTransactions => Set<WalletTransaction>();
+    public DbSet<SessionBooking> SessionBookings => Set<SessionBooking>();
+    public DbSet<StaffInvite> StaffInvites => Set<StaffInvite>();
+    public DbSet<PhoneOtp> PhoneOtpCodes => Set<PhoneOtp>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -29,7 +28,10 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<User>(entity =>
         {
             entity.HasIndex(u => u.Email).IsUnique();
+            entity.HasIndex(u => u.PhoneNumber).IsUnique();
+            entity.HasIndex(u => u.RegistrationToken);
             entity.Property(u => u.Role).HasConversion<string>();
+            entity.Property(u => u.Balance).HasPrecision(10, 2);
         });
 
         modelBuilder.Entity<WorkoutExercise>(entity =>
@@ -60,9 +62,39 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WalletTransaction>(entity =>
         {
+            entity.Property(w => w.Amount).HasPrecision(10, 2);
+
             entity.HasOne(w => w.User)
                 .WithMany(u => u.WalletTransactions)
                 .HasForeignKey(w => w.UserId);
+        });
+
+        modelBuilder.Entity<SessionBooking>(entity =>
+        {
+            entity.Property(b => b.Status).HasConversion<string>();
+            entity.HasIndex(b => new { b.TrainerId, b.SessionDate });
+            entity.HasIndex(b => b.UserId);
+
+            entity.HasOne(b => b.User)
+                .WithMany(u => u.SessionBookings)
+                .HasForeignKey(b => b.UserId);
+
+            entity.HasOne(b => b.Trainer)
+                .WithMany(t => t.SessionBookings)
+                .HasForeignKey(b => b.TrainerId);
+        });
+
+        modelBuilder.Entity<StaffInvite>(entity =>
+        {
+            entity.HasIndex(i => i.Code).IsUnique();
+            entity.Property(i => i.Role).HasConversion<string>();
+        });
+
+        modelBuilder.Entity<PhoneOtp>(entity =>
+        {
+            entity.HasIndex(o => o.ChallengeToken).IsUnique();
+            entity.HasIndex(o => new { o.TargetEmail, o.Purpose });
+            entity.Property(o => o.Purpose).HasConversion<string>();
         });
     }
 }

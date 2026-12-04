@@ -25,7 +25,7 @@ public class MembershipsController : ControllerBase
         User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
 
     [HttpGet]
-    [Authorize]
+    [Authorize(Roles = "User,Admin")]
     public async Task<ActionResult<IEnumerable<MembershipDto>>> GetAll()
     {
         var list = await _membershipService.GetAllAsync(CurrentUserId, CurrentUserRole);
@@ -33,7 +33,7 @@ public class MembershipsController : ControllerBase
     }
 
     [HttpGet("{id:int}")]
-    [Authorize]
+    [Authorize(Roles = "User,Admin")]
     public async Task<ActionResult<MembershipDto>> GetById(int id)
     {
         var result = await _membershipService.GetByIdAsync(id, CurrentUserId, CurrentUserRole);
@@ -46,7 +46,7 @@ public class MembershipsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize]
+    [Authorize(Roles = "User,Admin")]
     public async Task<ActionResult<MembershipDto>> Create([FromBody] CreateMembershipDto dto)
     {
         var result = await _membershipService.CreateAsync(dto, CurrentUserId, CurrentUserRole);
@@ -64,7 +64,7 @@ public class MembershipsController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<MembershipDto>> Update(int id, [FromBody] UpdateMembershipDto dto)
     {
         var result = await _membershipService.UpdateAsync(id, dto, CurrentUserId, CurrentUserRole);
@@ -77,7 +77,7 @@ public class MembershipsController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> Delete(int id)
     {
         var result = await _membershipService.DeleteAsync(id, CurrentUserId, CurrentUserRole);
@@ -90,7 +90,7 @@ public class MembershipsController : ControllerBase
     }
 
     [HttpPost("{id:int}/freeze")]
-    [Authorize]
+    [Authorize(Roles = "User,Admin")]
     public async Task<ActionResult<MembershipDto>> Freeze(int id)
     {
         var result = await _membershipService.FreezeAsync(id, CurrentUserId, CurrentUserRole);
@@ -103,7 +103,7 @@ public class MembershipsController : ControllerBase
     }
 
     [HttpPost("{id:int}/unfreeze")]
-    [Authorize]
+    [Authorize(Roles = "User,Admin")]
     public async Task<ActionResult<MembershipDto>> Unfreeze(int id)
     {
         var result = await _membershipService.UnfreezeAsync(id, CurrentUserId, CurrentUserRole);

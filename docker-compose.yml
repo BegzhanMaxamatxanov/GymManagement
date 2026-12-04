@@ -30,6 +30,7 @@ services:
       Jwt__Issuer: "GymManagementApi"
       Jwt__Audience: "GymManagementApi"
       Jwt__ExpiresInMinutes: "120"
+      EmailSmtp__Password: "${EMAIL_SMTP_PASSWORD:-}"
     ports:
       - "${API_PORT:-5100}:8080"
     depends_on:

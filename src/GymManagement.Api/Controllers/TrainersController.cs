@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using GymManagementApi.DTOs;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -16,6 +17,9 @@ public class TrainersController : ControllerBase
     {
         _trainerService = trainerService;
     }
+
+    private int CurrentUserId =>
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
 
     [HttpGet]
     [AllowAnonymous]
@@ -39,7 +43,7 @@ public class TrainersController : ControllerBase
     }
 
     [HttpPost]
-    [AllowAnonymous]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<TrainerDto>> Create([FromBody] CreateTrainerDto dto)
     {
         var result = await _trainerService.CreateAsync(dto);
@@ -52,13 +56,26 @@ public class TrainersController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [AllowAnonymous]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<TrainerDto>> Update(int id, [FromBody] UpdateTrainerDto dto)
     {
         var result = await _trainerService.UpdateAsync(id, dto);
         if (!result.IsSuccess)
         {
             return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to update trainer.", result.ValidationErrors));
+        }
+
+        return Ok(result.Data);
+    }
+
+    [HttpPut("me")]
+    [Authorize(Roles = "Trainer")]
+    public async Task<ActionResult<TrainerDto>> UpdateOwnProfile([FromBody] UpdateTrainerProfileDto dto)
+    {
+        var result = await _trainerService.UpdateOwnProfileAsync(CurrentUserId, dto);
+        if (!result.IsSuccess)
+        {
+            return StatusCode(result.StatusCode, new ErrorResponse(result.StatusCode, result.ErrorMessage ?? "Failed to update coach profile.", result.ValidationErrors));
         }
 
         return Ok(result.Data);

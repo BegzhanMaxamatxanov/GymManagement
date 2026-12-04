@@ -28,6 +28,14 @@ public class WalletRepository : IWalletRepository
         await _context.WalletTransactions.AddAsync(transaction);
     }
 
+    public async Task<decimal> GetTotalSpentRevenueAsync()
+    {
+        var spent = await _context.WalletTransactions
+            .Where(t => t.Amount < 0)
+            .SumAsync(t => (decimal?)t.Amount) ?? 0m;
+        return Math.Abs(spent);
+    }
+
     public async Task SaveChangesAsync()
     {
         await _context.SaveChangesAsync();

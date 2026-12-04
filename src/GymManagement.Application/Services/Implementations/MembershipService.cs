@@ -29,6 +29,9 @@ public class MembershipService : IMembershipService
         _updateValidator = updateValidator;
     }
 
+    private static DateTime ToUtc(DateTime dt) =>
+        dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+
     public async Task AutoExpireMembershipsAsync(int? userId = null)
     {
         await _membershipRepository.AutoExpireAsync(userId, DateTime.UtcNow);
@@ -68,6 +71,11 @@ public class MembershipService : IMembershipService
             dto.UserId = currentUserId;
         }
 
+        if (dto.StartDate == default)
+        {
+            dto.StartDate = DateTime.UtcNow;
+        }
+
         var validation = await _createValidator.ValidateAsync(dto);
         if (!validation.IsValid)
         {
@@ -80,112 +88,160 @@ public class MembershipService : IMembershipService
             return ServiceResult<MembershipDto>.Failure("You cannot create a membership for another user.", StatusCodes.Status403Forbidden);
         }
 
-        var user = await _userRepository.GetByIdAsync(dto.UserId);
-        if (user == null)
+        return await _userRepository.ExecuteInTransactionAsync(async () =>
         {
-            return ServiceResult<MembershipDto>.Failure($"User with ID '{dto.UserId}' was not found.", StatusCodes.Status404NotFound);
-        }
+            var user = await _userRepository.GetByIdForUpdateAsync(dto.UserId);
+            if (user == null)
+            {
+                return ServiceResult<MembershipDto>.Failure($"User with ID '{dto.UserId}' was not found.", StatusCodes.Status404NotFound);
+            }
 
-        await AutoExpireMembershipsAsync(dto.UserId);
+            if (user.Role != UserRole.User)
+            {
+                return ServiceResult<MembershipDto>.Failure(
+                    "Абонементы предназначены только для клиентов клуба. Персонал (тренеры и администраторы) имеет служебный доступ.",
+                    StatusCodes.Status400BadRequest);
+            }
 
-        var now = DateTime.UtcNow;
-        decimal price = dto.Type == MembershipType.Yearly ? 149.0m : dto.Type == MembershipType.Quarterly ? 89.0m : 49.0m;
+            await AutoExpireMembershipsAsync(dto.UserId);
 
-        if (user.Balance < price)
-        {
-            return ServiceResult<MembershipDto>.Failure(
-                $"Недостаточно средств в кошельке APEX. Баланс: ${user.Balance:F2}, требуется: ${price:F2}. Пожалуйста, пополните кошелек.",
-                StatusCodes.Status400BadRequest);
-        }
+            var now = DateTime.UtcNow;
+            decimal price = dto.Type == MembershipType.Yearly ? 149.0m : dto.Type == MembershipType.Quarterly ? 89.0m : 49.0m;
+            var bypassWallet = currentUserRole == nameof(UserRole.Admin) && dto.PayAtReception;
 
-        int monthsToAdd = dto.Type == MembershipType.Yearly ? 12 : dto.Type == MembershipType.Quarterly ? 3 : 1;
-        var tierName = dto.Type == MembershipType.Yearly ? "ELITE" : dto.Type == MembershipType.Quarterly ? "APEX PRO" : "STARTER";
+            if (!bypassWallet && user.Balance < price)
+            {
+                return ServiceResult<MembershipDto>.Failure(
+                    $"Недостаточно средств в кошельке APEX. Баланс: ${user.Balance:F2}, требуется: ${price:F2}. Пожалуйста, пополните кошелек.",
+                    StatusCodes.Status400BadRequest);
+            }
 
-        var existingActive = await _membershipRepository.GetActiveByUserIdAsync(dto.UserId, now);
+            int monthsToAdd = dto.Type == MembershipType.Yearly ? 12 : dto.Type == MembershipType.Quarterly ? 3 : 1;
+            var tierName = dto.Type == MembershipType.Yearly ? "ELITE" : dto.Type == MembershipType.Quarterly ? "APEX PRO" : "STARTER";
 
-        if (existingActive != null && existingActive.Type == dto.Type)
-        {
-            existingActive.EndDate = existingActive.EndDate.AddMonths(monthsToAdd);
-            user.Balance -= price;
+            var existingActive = await _membershipRepository.GetActiveByUserIdAsync(dto.UserId, now);
 
-            var txExtend = new WalletTransaction
+            if (existingActive != null && existingActive.Type == dto.Type)
+            {
+                var otherActiveOrFrozen = await _membershipRepository.GetActiveOrFrozenListByUserIdAsync(dto.UserId);
+                foreach (var prev in otherActiveOrFrozen)
+                {
+                    if (prev.Id != existingActive.Id)
+                    {
+                        prev.Status = MembershipStatus.Expired;
+                        prev.FrozenAt = null;
+                    }
+                }
+
+                var oldEnd = ToUtc(existingActive.EndDate);
+                var newEnd = oldEnd.AddMonths(monthsToAdd);
+                var addedDays = (int)Math.Round((newEnd - oldEnd).TotalDays);
+                existingActive.EndDate = newEnd;
+
+                if (!bypassWallet)
+                {
+                    user.Balance -= price;
+                }
+
+                var txExtend = new WalletTransaction
+                {
+                    UserId = user.Id,
+                    Amount = bypassWallet ? 0m : -price,
+                    Description = bypassWallet
+                        ? $"Продление на ресепшене {tierName} (+{addedDays} дн. • ${price:F0})"
+                        : $"Продление абонемента {tierName} (+{addedDays} дн.)",
+                    Type = bypassWallet ? "Reception" : "Purchase",
+                    CreatedAt = DateTime.UtcNow
+                };
+
+                await _walletRepository.AddTransactionAsync(txExtend);
+                await _membershipRepository.SaveChangesAsync();
+
+                return ServiceResult<MembershipDto>.Success(new MembershipDto
+                {
+                    Id = existingActive.Id,
+                    UserId = existingActive.UserId,
+                    UserName = user.Name,
+                    UserEmail = user.Email,
+                    StartDate = existingActive.StartDate,
+                    EndDate = existingActive.EndDate,
+                    Type = existingActive.Type.ToString(),
+                    Status = existingActive.Status.ToString(),
+                    FrozenAt = existingActive.FrozenAt,
+                    FreezeCount = existingActive.FreezeCount
+                });
+            }
+
+            var previousActiveOrFrozen = await _membershipRepository.GetActiveOrFrozenListByUserIdAsync(dto.UserId);
+            foreach (var prev in previousActiveOrFrozen)
+            {
+                prev.Status = MembershipStatus.Expired;
+                prev.FrozenAt = null;
+            }
+
+            var startUtc = ToUtc(dto.StartDate);
+            if (startUtc < now)
+            {
+                startUtc = now;
+            }
+            var endUtc = startUtc.AddMonths(monthsToAdd);
+            var initialStatus = endUtc < now ? MembershipStatus.Expired : MembershipStatus.Active;
+
+            if (!bypassWallet)
+            {
+                user.Balance -= price;
+            }
+
+            var txNew = new WalletTransaction
             {
                 UserId = user.Id,
-                Amount = -price,
-                Description = $"Продление абонемента {tierName} (+{monthsToAdd * 30} дн.)",
-                Type = "Purchase",
+                Amount = bypassWallet ? 0m : -price,
+                Description = bypassWallet
+                    ? $"Оплата на ресепшене ({tierName} • ${price:F0})"
+                    : $"Покупка абонемента {tierName}",
+                Type = bypassWallet ? "Reception" : "Purchase",
                 CreatedAt = DateTime.UtcNow
             };
 
-            await _walletRepository.AddTransactionAsync(txExtend);
-            await _userRepository.UpdateAsync(user);
-            await _membershipRepository.UpdateAsync(existingActive);
+            await _walletRepository.AddTransactionAsync(txNew);
+
+            var membership = new Membership
+            {
+                UserId = dto.UserId,
+                StartDate = startUtc,
+                EndDate = endUtc,
+                Type = dto.Type,
+                Status = initialStatus,
+                FrozenAt = null,
+                FreezeCount = 0
+            };
+
+            await _membershipRepository.AddAsync(membership);
             await _membershipRepository.SaveChangesAsync();
 
             return ServiceResult<MembershipDto>.Success(new MembershipDto
             {
-                Id = existingActive.Id,
-                UserId = existingActive.UserId,
+                Id = membership.Id,
+                UserId = membership.UserId,
                 UserName = user.Name,
                 UserEmail = user.Email,
-                StartDate = existingActive.StartDate,
-                EndDate = existingActive.EndDate,
-                Type = existingActive.Type.ToString(),
-                Status = existingActive.Status.ToString()
-            });
-        }
-
-        var previousActiveList = await _membershipRepository.GetActiveListByUserIdAsync(dto.UserId, now);
-        foreach (var prev in previousActiveList)
-        {
-            prev.Status = MembershipStatus.Expired;
-            await _membershipRepository.UpdateAsync(prev);
-        }
-
-        var startUtc = DateTime.SpecifyKind(dto.StartDate < now ? now : dto.StartDate, DateTimeKind.Utc);
-        var endUtc = startUtc.AddMonths(monthsToAdd);
-        var initialStatus = endUtc < now ? MembershipStatus.Expired : MembershipStatus.Active;
-
-        user.Balance -= price;
-        var txNew = new WalletTransaction
-        {
-            UserId = user.Id,
-            Amount = -price,
-            Description = $"Покупка абонемента {tierName}",
-            Type = "Purchase",
-            CreatedAt = DateTime.UtcNow
-        };
-
-        await _walletRepository.AddTransactionAsync(txNew);
-        await _userRepository.UpdateAsync(user);
-
-        var membership = new Membership
-        {
-            UserId = dto.UserId,
-            StartDate = startUtc,
-            EndDate = endUtc,
-            Type = dto.Type,
-            Status = initialStatus
-        };
-
-        await _membershipRepository.AddAsync(membership);
-        await _membershipRepository.SaveChangesAsync();
-
-        return ServiceResult<MembershipDto>.Success(new MembershipDto
-        {
-            Id = membership.Id,
-            UserId = membership.UserId,
-            UserName = user.Name,
-            UserEmail = user.Email,
-            StartDate = membership.StartDate,
-            EndDate = membership.EndDate,
-            Type = membership.Type.ToString(),
-            Status = membership.Status.ToString()
-        }, StatusCodes.Status201Created);
+                StartDate = membership.StartDate,
+                EndDate = membership.EndDate,
+                Type = membership.Type.ToString(),
+                Status = membership.Status.ToString(),
+                FrozenAt = membership.FrozenAt,
+                FreezeCount = membership.FreezeCount
+            }, StatusCodes.Status201Created);
+        }, r => r.IsSuccess);
     }
 
     public async Task<ServiceResult<MembershipDto>> UpdateAsync(int id, UpdateMembershipDto dto, int currentUserId, string currentUserRole)
     {
+        if (currentUserRole != nameof(UserRole.Admin))
+        {
+            return ServiceResult<MembershipDto>.Failure("Only administrators can modify memberships.", StatusCodes.Status403Forbidden);
+        }
+
         var validation = await _updateValidator.ValidateAsync(dto);
         if (!validation.IsValid)
         {
@@ -201,14 +257,12 @@ public class MembershipService : IMembershipService
             return ServiceResult<MembershipDto>.Failure($"Membership with ID '{id}' was not found.", StatusCodes.Status404NotFound);
         }
 
-        if (currentUserRole != nameof(UserRole.Admin) && m.UserId != currentUserId)
-        {
-            return ServiceResult<MembershipDto>.Failure("You do not have permission to modify this membership.", StatusCodes.Status403Forbidden);
-        }
-
         var now = DateTime.UtcNow;
         var targetStatus = dto.Status;
-        if (dto.EndDate < now && targetStatus == MembershipStatus.Active)
+        var startUtc = ToUtc(dto.StartDate);
+        var endUtc = ToUtc(dto.EndDate);
+
+        if (endUtc < now && targetStatus == MembershipStatus.Active)
         {
             targetStatus = MembershipStatus.Expired;
         }
@@ -222,12 +276,15 @@ public class MembershipService : IMembershipService
             }
         }
 
-        m.StartDate = DateTime.SpecifyKind(dto.StartDate, DateTimeKind.Utc);
-        m.EndDate = DateTime.SpecifyKind(dto.EndDate, DateTimeKind.Utc);
+        m.StartDate = startUtc;
+        m.EndDate = endUtc;
         m.Type = dto.Type;
         m.Status = targetStatus;
+        if (targetStatus != MembershipStatus.Frozen)
+        {
+            m.FrozenAt = null;
+        }
 
-        await _membershipRepository.UpdateAsync(m);
         await _membershipRepository.SaveChangesAsync();
 
         return ServiceResult<MembershipDto>.Success(MapToDto(m));
@@ -235,15 +292,15 @@ public class MembershipService : IMembershipService
 
     public async Task<ServiceResult> DeleteAsync(int id, int currentUserId, string currentUserRole)
     {
-        var m = await _membershipRepository.GetByIdAsync(id);
+        if (currentUserRole != nameof(UserRole.Admin))
+        {
+            return ServiceResult.Failure("Удалять абонементы может только администратор.", StatusCodes.Status403Forbidden);
+        }
+
+        var m = await _membershipRepository.GetByIdWithUserAsync(id);
         if (m == null)
         {
             return ServiceResult.Failure($"Membership with ID '{id}' was not found.", StatusCodes.Status404NotFound);
-        }
-
-        if (currentUserRole != nameof(UserRole.Admin) && m.UserId != currentUserId)
-        {
-            return ServiceResult.Failure("You do not have permission to delete this membership.", StatusCodes.Status403Forbidden);
         }
 
         await _membershipRepository.DeleteAsync(m);
@@ -254,55 +311,129 @@ public class MembershipService : IMembershipService
 
     public async Task<ServiceResult<MembershipDto>> FreezeAsync(int id, int currentUserId, string currentUserRole)
     {
-        var m = await _membershipRepository.GetByIdWithUserAsync(id);
-        if (m == null)
+        var probe = await _membershipRepository.GetByIdAsync(id);
+        if (probe == null)
         {
             return ServiceResult<MembershipDto>.Failure($"Membership with ID '{id}' was not found.", StatusCodes.Status404NotFound);
         }
 
-        if (currentUserRole != nameof(UserRole.Admin) && m.UserId != currentUserId)
+        if (currentUserRole != nameof(UserRole.Admin) && probe.UserId != currentUserId)
         {
             return ServiceResult<MembershipDto>.Failure("You do not have permission to freeze this membership.", StatusCodes.Status403Forbidden);
         }
 
-        if (m.Status != MembershipStatus.Active)
+        return await _userRepository.ExecuteInTransactionAsync(async () =>
         {
-            return ServiceResult<MembershipDto>.Failure("Only active memberships can be frozen.", StatusCodes.Status400BadRequest);
-        }
+            var user = await _userRepository.GetByIdForUpdateAsync(probe.UserId);
+            if (user == null)
+            {
+                return ServiceResult<MembershipDto>.Failure($"User with ID '{probe.UserId}' was not found.", StatusCodes.Status404NotFound);
+            }
 
-        m.Status = MembershipStatus.Frozen;
-        m.EndDate = m.EndDate.AddDays(14);
+            await AutoExpireMembershipsAsync(probe.UserId);
 
-        await _membershipRepository.UpdateAsync(m);
-        await _membershipRepository.SaveChangesAsync();
+            var m = await _membershipRepository.GetByIdWithUserAsync(id);
+            if (m == null)
+            {
+                return ServiceResult<MembershipDto>.Failure($"Membership with ID '{id}' was not found.", StatusCodes.Status404NotFound);
+            }
 
-        return ServiceResult<MembershipDto>.Success(MapToDto(m));
+            var now = DateTime.UtcNow;
+            var currentEndUtc = ToUtc(m.EndDate);
+            if (m.Status != MembershipStatus.Active || currentEndUtc < now)
+            {
+                return ServiceResult<MembershipDto>.Failure("Only active memberships can be frozen.", StatusCodes.Status400BadRequest);
+            }
+
+            if (m.FreezeCount >= 1)
+            {
+                return ServiceResult<MembershipDto>.Failure("Этот абонемент уже был заморожен ранее (максимум 1 заморозка на абонемент).", StatusCodes.Status400BadRequest);
+            }
+
+            m.Status = MembershipStatus.Frozen;
+            m.FrozenAt = now;
+            m.FreezeCount += 1;
+            m.EndDate = currentEndUtc.AddDays(14);
+
+            await _membershipRepository.SaveChangesAsync();
+
+            return ServiceResult<MembershipDto>.Success(MapToDto(m));
+        }, r => r.IsSuccess);
     }
 
     public async Task<ServiceResult<MembershipDto>> UnfreezeAsync(int id, int currentUserId, string currentUserRole)
     {
-        var m = await _membershipRepository.GetByIdWithUserAsync(id);
-        if (m == null)
+        var probe = await _membershipRepository.GetByIdAsync(id);
+        if (probe == null)
         {
             return ServiceResult<MembershipDto>.Failure($"Membership with ID '{id}' was not found.", StatusCodes.Status404NotFound);
         }
 
-        if (currentUserRole != nameof(UserRole.Admin) && m.UserId != currentUserId)
+        if (currentUserRole != nameof(UserRole.Admin) && probe.UserId != currentUserId)
         {
             return ServiceResult<MembershipDto>.Failure("You do not have permission to unfreeze this membership.", StatusCodes.Status403Forbidden);
         }
 
-        if (m.Status != MembershipStatus.Frozen)
+        return await _userRepository.ExecuteInTransactionAsync(async () =>
         {
-            return ServiceResult<MembershipDto>.Failure("Only frozen memberships can be unfrozen.", StatusCodes.Status400BadRequest);
-        }
+            var user = await _userRepository.GetByIdForUpdateAsync(probe.UserId);
+            if (user == null)
+            {
+                return ServiceResult<MembershipDto>.Failure($"User with ID '{probe.UserId}' was not found.", StatusCodes.Status404NotFound);
+            }
 
-        m.Status = MembershipStatus.Active;
+            var m = await _membershipRepository.GetByIdWithUserAsync(id);
+            if (m == null)
+            {
+                return ServiceResult<MembershipDto>.Failure($"Membership with ID '{id}' was not found.", StatusCodes.Status404NotFound);
+            }
 
-        await _membershipRepository.UpdateAsync(m);
-        await _membershipRepository.SaveChangesAsync();
+            if (m.Status != MembershipStatus.Frozen)
+            {
+                return ServiceResult<MembershipDto>.Failure("Only frozen memberships can be unfrozen.", StatusCodes.Status400BadRequest);
+            }
 
-        return ServiceResult<MembershipDto>.Success(MapToDto(m));
+            var now = DateTime.UtcNow;
+            var startUtc = ToUtc(m.StartDate);
+            var endUtc = ToUtc(m.EndDate);
+            if (m.FrozenAt.HasValue)
+            {
+                var maxFreeze = TimeSpan.FromDays(14);
+                var elapsed = now - ToUtc(m.FrozenAt.Value);
+                if (elapsed < TimeSpan.Zero)
+                {
+                    elapsed = TimeSpan.Zero;
+                }
+                else if (elapsed > maxFreeze)
+                {
+                    elapsed = maxFreeze;
+                }
+
+                var unusedFreezeDays = maxFreeze - elapsed;
+                endUtc -= unusedFreezeDays;
+                if (endUtc < startUtc)
+                {
+                    endUtc = startUtc;
+                }
+            }
+
+            m.EndDate = endUtc;
+            m.FrozenAt = null;
+            m.Status = endUtc < now ? MembershipStatus.Expired : MembershipStatus.Active;
+
+            if (m.Status == MembershipStatus.Active)
+            {
+                var hasOtherActive = await _membershipRepository.HasOtherActiveMembershipAsync(m.UserId, m.Id, now);
+                if (hasOtherActive)
+                {
+                    return ServiceResult<MembershipDto>.Failure("У пользователя уже есть другой активный абонемент.", StatusCodes.Status400BadRequest);
+                }
+            }
+
+            await _membershipRepository.SaveChangesAsync();
+
+            return ServiceResult<MembershipDto>.Success(MapToDto(m));
+        }, r => r.IsSuccess);
     }
 
     private static MembershipDto MapToDto(Membership m) => new()
@@ -311,9 +442,11 @@ public class MembershipService : IMembershipService
         UserId = m.UserId,
         UserName = m.User?.Name ?? string.Empty,
         UserEmail = m.User?.Email ?? string.Empty,
-        StartDate = m.StartDate,
-        EndDate = m.EndDate,
+        StartDate = ToUtc(m.StartDate),
+        EndDate = ToUtc(m.EndDate),
         Type = m.Type.ToString(),
-        Status = m.Status.ToString()
+        Status = m.Status.ToString(),
+        FrozenAt = m.FrozenAt.HasValue ? ToUtc(m.FrozenAt.Value) : null,
+        FreezeCount = m.FreezeCount
     };
 }
