@@ -578,8 +578,7 @@
                 <li><button onclick="navigateTo('dashboard')" data-i18n="nav_dashboard">Member Dashboard</button></li>
                 <li><button onclick="navigateTo('membership')" data-i18n="drop_nfc">Turnstile RFID Pass</button></li>
                 <li><button onclick="navigateTo('plans')" data-i18n="nav_plans">Программы тренировок</button></li>
-                <li><button onclick="openAuthPortal('Trainer', 'login')" data-i18n="footer_trainer_portal">⚡ Портал тренера (Вход / Регистрация)</button></li>
-                <li><button onclick="openAuthPortal('Admin', 'login')" data-i18n="footer_admin_portal">🛡️ Портал администратора</button></li>
+                <li><button onclick="openAuthPortal('register', 'Trainer')" data-i18n="footer_trainer_portal">⚡ Стать тренером клуба</button></li>
               </ul>
             </div>
 
@@ -609,7 +608,7 @@
     <section id="view-auth" class="platform-view hidden">
       <div class="auth-viewport">
         <div class="auth-card-wrapper">
-          <!-- Left Hero Pane (Adapts to Selected Portal: User / Trainer / Admin) -->
+          <!-- Left Hero Pane -->
           <div class="auth-hero-pane" id="authHeroPane">
             <div>
               <div class="landing-top-tag" id="authHeroTag">APEX PERFORMANCE OS</div>
@@ -627,19 +626,6 @@
 
           <!-- Right Form Pane -->
           <div class="auth-form-pane">
-            <!-- ROLE PORTAL SELECTOR -->
-            <div class="auth-portal-tabs" id="authPortalTabs">
-              <button type="button" class="auth-portal-tab active" data-portal="User" onclick="setAuthPortalRole('User')">
-                <span>🏃</span> <span data-i18n="portal_user">АТЛЕТ</span>
-              </button>
-              <button type="button" class="auth-portal-tab" data-portal="Trainer" onclick="setAuthPortalRole('Trainer')">
-                <span>⚡</span> <span data-i18n="portal_trainer">ТРЕНЕР</span>
-              </button>
-              <button type="button" class="auth-portal-tab" data-portal="Admin" onclick="setAuthPortalRole('Admin')">
-                <span>🛡️</span> <span data-i18n="portal_admin">АДМИН</span>
-              </button>
-            </div>
-
             <!-- ACTION MODE SWITCHER (LOGIN | REGISTER) -->
             <div class="auth-mode-tabs" id="authModeTabs">
               <button type="button" class="auth-mode-tab active" id="authModeLoginBtn" onclick="toggleAuthMode('login')" data-i18n="auth_mode_login">🔑 ВХОД</button>
@@ -819,21 +805,17 @@
 
                   <div id="regTrainerFields" class="hidden">
                     <div class="auth-role-notice" data-i18n="tr_reg_notice">
-                      ⚡ <strong>Заявка тренера:</strong> заполните данные и отправьте запрос. Инвайт-код не нужен — администратор подтвердит профиль в панели.
+                      ⚡ <strong>Заявка тренера:</strong> выберите специализацию и стаж — администратор подтвердит профиль.
                     </div>
                     <div style="display: grid; grid-template-columns: 1fr 120px; gap: 0.7rem;">
                       <div class="form-group" style="margin-bottom: 0.8rem;">
                         <label for="regTrSpec" data-i18n="trainer_modal_spec">СПЕЦИАЛИЗАЦИЯ</label>
-                        <input type="text" id="regTrSpec" class="auth-input" placeholder="Strength & Hypertrophy" maxlength="100">
+                        <select id="regTrSpec" class="auth-input"></select>
                       </div>
                       <div class="form-group" style="margin-bottom: 0.8rem;">
                         <label for="regTrExp" data-i18n="trainer_modal_exp">СТАЖ (ЛЕТ)</label>
-                        <input type="number" id="regTrExp" class="auth-input" min="0" max="80" value="3">
+                        <input type="number" id="regTrExp" class="auth-input" min="0" max="60" placeholder="3">
                       </div>
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0.8rem;">
-                      <label for="regTrBio" data-i18n="tr_reg_bio_opt">О СЕБЕ И СЕРТИФИКАТЫ (ОПЦИОНАЛЬНО)</label>
-                      <textarea id="regTrBio" class="auth-input" rows="2" maxlength="2000" placeholder="Специализация, достижения, методика тренировок..."></textarea>
                     </div>
                   </div>
 
@@ -1172,14 +1154,7 @@
       </div>
 
       <!-- FILTER CHIPS -->
-      <div class="filter-chips-row">
-        <button class="filter-chip-btn active" onclick="filterCoaches('All', this)" data-i18n="coach_chip_all">Все</button>
-        <button class="filter-chip-btn" onclick="filterCoaches('Strength', this)" data-i18n="coach_chip_strength">Сила</button>
-        <button class="filter-chip-btn" onclick="filterCoaches('Weight Loss', this)" data-i18n="coach_chip_weight_loss">Снижение веса</button>
-        <button class="filter-chip-btn" onclick="filterCoaches('Bodybuilding', this)" data-i18n="coach_chip_bodybuilding">Бодибилдинг</button>
-        <button class="filter-chip-btn" onclick="filterCoaches('Cardio', this)" data-i18n="coach_chip_cardio">Кардио</button>
-        <button class="filter-chip-btn" onclick="filterCoaches('Beginner', this)" data-i18n="coach_chip_beginner">Начальный</button>
-      </div>
+      <div id="coachFilterRow" class="filter-chips-row"></div>
 
       <!-- COACHES CARDS GRID -->
       <div id="coachesCardsContainer" class="coaches-cards-grid">
@@ -1569,7 +1544,7 @@
             <div style="display:grid; grid-template-columns: 1fr 140px; gap:0.85rem;">
               <div class="form-group">
                 <label for="trOwnSpecInput" data-i18n="trainer_modal_spec">СПЕЦИАЛИЗАЦИЯ</label>
-                <input type="text" id="trOwnSpecInput" class="auth-input" required placeholder="Strength & Conditioning">
+                <select id="trOwnSpecInput" class="auth-input"></select>
               </div>
               <div class="form-group">
                 <label for="trOwnExpInput" data-i18n="trainer_modal_exp">СТАЖ (ЛЕТ)</label>
@@ -1762,6 +1737,14 @@
             <button type="button" class="btn btn-lime btn-sm" onclick="openAddTrainerModal()" data-i18n="coaches_admin_btn">+ ДОБАВИТЬ ТРЕНЕРА (ADMIN)</button>
           </div>
         </div>
+        <details class="profile-section" style="margin-bottom:1rem;">
+          <summary data-i18n="spec_manage_title">Специализации тренеров</summary>
+          <div id="specList" class="spec-list"></div>
+          <form onsubmit="handleAddSpecialization(event)" class="workspace-toolbar-row" style="margin-top:0.7rem;">
+            <input type="text" id="specNewName" class="auth-input" style="max-width:320px; padding:0.45rem 0.7rem;" required minlength="2" maxlength="100" data-i18n-placeholder="spec_new_placeholder" placeholder="Новая специализация" aria-label="Новая специализация">
+            <button type="submit" id="specAddBtn" class="btn btn-lime btn-sm" data-i18n="spec_add_btn">ДОБАВИТЬ</button>
+          </form>
+        </details>
         <div id="adminTrainersContainer">
           <!-- Rendered via JS -->
         </div>
@@ -2262,7 +2245,7 @@
           <div style="display: grid; grid-template-columns: 1fr 120px; gap: 0.75rem;">
             <div class="form-group">
               <label for="admStaffSpecInput">СПЕЦИАЛИЗАЦИЯ</label>
-              <input type="text" id="admStaffSpecInput" class="auth-input" maxlength="100" value="Strength & Conditioning" placeholder="Strength & Conditioning">
+              <select id="admStaffSpecInput" class="auth-input"></select>
             </div>
             <div class="form-group">
               <label for="admStaffExpInput">СТАЖ (ЛЕТ)</label>
@@ -2340,7 +2323,7 @@
         <div style="display: grid; grid-template-columns: 1fr 120px; gap: 0.8rem;">
           <div class="form-group">
             <label for="newTrainerSpec" data-i18n="trainer_modal_spec">СПЕЦИАЛИЗАЦИЯ</label>
-            <input type="text" id="newTrainerSpec" class="auth-input" required placeholder="Силовой тренинг / Пауэрлифтинг">
+            <select id="newTrainerSpec" class="auth-input"></select>
           </div>
           <div class="form-group">
             <label for="newTrainerExp" data-i18n="trainer_modal_exp">СТАЖ (ЛЕТ)</label>

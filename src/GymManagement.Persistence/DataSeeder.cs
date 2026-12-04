@@ -66,8 +66,8 @@ public static class DataSeeder
         db.Users.AddRange(admin, mike, viktor, john);
         await db.SaveChangesAsync();
 
-        var mikeCard = new Trainer { Name = mike.Name, UserId = mike.Id, Specialization = "Strength & Conditioning", ExperienceYears = 5 };
-        var viktorCard = new Trainer { Name = viktor.Name, UserId = viktor.Id, Specialization = "Cardio & HYROX", ExperienceYears = 4 };
+        var mikeCard = new Trainer { Name = mike.Name, UserId = mike.Id, Specialization = "Силовые тренировки", ExperienceYears = 5 };
+        var viktorCard = new Trainer { Name = viktor.Name, UserId = viktor.Id, Specialization = "Кардио и HYROX", ExperienceYears = 4 };
         db.Trainers.AddRange(mikeCard, viktorCard);
         await db.SaveChangesAsync();
 

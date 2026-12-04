@@ -13,9 +13,11 @@ public class RegistrationService : IRegistrationService
     private const int RegistrationSessionMinutes = 30;
     private const string AlreadyRegistered = "Пользователь с таким email уже существует.";
 
+    private const string UnknownSpecialization = "Выберите специализацию из списка.";
     private readonly IUserRepository _users;
     private readonly ITrainerRepository _trainers;
     private readonly IStaffInviteRepository _invites;
+    private readonly ISpecializationService _specializations;
     private readonly IOtpService _otp;
     private readonly IEmailSender _email;
     private readonly IEmailVerificationService _emailVerifier;
@@ -28,7 +30,8 @@ public class RegistrationService : IRegistrationService
     private readonly IValidator<CreateStaffAccountDto> _staffValidator;
 
     public RegistrationService(
-        IUserRepository users, ITrainerRepository trainers, IStaffInviteRepository invites, IOtpService otp,
+        IUserRepository users, ITrainerRepository trainers, IStaffInviteRepository invites,
+        ISpecializationService specializations, IOtpService otp,
         IEmailSender email, IEmailVerificationService emailVerifier, IJwtService jwt, IAuditService audit,
         IClubClock clock, IValidator<StartRegisterDto> startValidator,
         IValidator<VerifyRegisterEmailDto> verifyValidator, IValidator<CompleteRegisterDto> completeValidator,
@@ -37,6 +40,7 @@ public class RegistrationService : IRegistrationService
         _users = users;
         _trainers = trainers;
         _invites = invites;
+        _specializations = specializations;
         _otp = otp;
         _email = email;
         _emailVerifier = emailVerifier;
@@ -173,6 +177,13 @@ public class RegistrationService : IRegistrationService
     public async Task<ServiceResult<AuthResponseDto>> CompleteAsync(CompleteRegisterDto dto)
     {
         if (await _completeValidator.CheckAsync<CompleteRegisterDto, AuthResponseDto>(dto) is { } invalid) return invalid;
+
+        string? specialization = null;
+        if (dto.Role == UserRole.Trainer)
+        {
+            specialization = await _specializations.ResolveAsync(dto.Specialization);
+            if (specialization == null) return ServiceResult<AuthResponseDto>.Failure(UnknownSpecialization);
+        }
         if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
         {
             return ServiceResult<AuthResponseDto>.Failure("Некорректная или небезопасная ссылка на изображение.");
@@ -218,8 +229,8 @@ public class RegistrationService : IRegistrationService
 
             if (dto.Role == UserRole.Trainer)
             {
-                user.RequestedSpecialization = dto.Specialization?.Trim();
-                user.RequestedExperienceYears = dto.ExperienceYears;
+                user.RequestedSpecialization = specialization;
+                user.RequestedExperienceYears = dto.ExperienceYears!.Value;
                 user.RequestedBio = dto.Bio?.Trim();
                 user.TrainerRequestedAt = _clock.UtcNow;
                 user.TrainerApprovalStatus = invite == null ? TrainerApprovalStatus.Pending : TrainerApprovalStatus.Approved;
@@ -232,7 +243,7 @@ public class RegistrationService : IRegistrationService
                 invite.UsedByEmail = user.Email;
                 invite.UsedAt = _clock.UtcNow;
                 invite.IsActive = invite.UsedCount < invite.MaxUses;
-                await TrainerCards.EnsureAsync(_trainers, user, dto.Specialization, dto.ExperienceYears, dto.Bio, dto.ImageUrl);
+                await TrainerCards.EnsureAsync(_trainers, user, specialization, user.RequestedExperienceYears, dto.Bio, dto.ImageUrl);
                 await _audit.StageAsync(user.Id, "invite.used", "StaffInvite", invite.Id, user.Email);
             }
 
@@ -246,6 +257,13 @@ public class RegistrationService : IRegistrationService
     public async Task<ServiceResult<UserSummaryDto>> CreateStaffAsync(CreateStaffAccountDto dto, int actorUserId)
     {
         if (await _staffValidator.CheckAsync<CreateStaffAccountDto, UserSummaryDto>(dto) is { } invalid) return invalid;
+
+        string? staffSpecialization = null;
+        if (dto.Role == UserRole.Trainer && !string.IsNullOrWhiteSpace(dto.Specialization))
+        {
+            staffSpecialization = await _specializations.ResolveAsync(dto.Specialization);
+            if (staffSpecialization == null) return ServiceResult<UserSummaryDto>.Failure(UnknownSpecialization);
+        }
         if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl))
         {
             return ServiceResult<UserSummaryDto>.Failure("Некорректная или небезопасная ссылка на изображение.");
@@ -285,7 +303,7 @@ public class RegistrationService : IRegistrationService
             if (dto.Role == UserRole.Trainer)
             {
                 user.TrainerApprovalStatus = TrainerApprovalStatus.Approved;
-                await TrainerCards.EnsureAsync(_trainers, user, dto.Specialization, dto.ExperienceYears, dto.Bio, dto.ImageUrl);
+                await TrainerCards.EnsureAsync(_trainers, user, staffSpecialization, dto.ExperienceYears, dto.Bio, dto.ImageUrl);
             }
 
             await _audit.StageAsync(actorUserId, "staff.created", "User", user.Id, $"{user.Email} ({user.Role})");

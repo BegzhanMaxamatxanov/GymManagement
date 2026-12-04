@@ -90,7 +90,7 @@ public sealed class BookingTests(ClubApp app)
     public async Task ArchivingACoachKeepsHistoryAndHidesTheCard()
     {
         var admin = await app.Admin();
-        var (created, coach) = await admin.Post("/api/trainers", new { name = "Short Stay", specialization = "Yoga", experienceYears = 2 });
+        var (created, coach) = await admin.Post("/api/trainers", new { name = "Short Stay", specialization = "Йога и растяжка", experienceYears = 2 });
         Assert.Equal(201, created);
         var id = coach.GetProperty("id").GetInt32();
         var (client, _, _) = await app.ClientWithPass("Yearly");

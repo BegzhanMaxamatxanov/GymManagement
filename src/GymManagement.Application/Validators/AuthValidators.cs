@@ -39,7 +39,9 @@ public class CompleteRegisterValidator : AbstractValidator<CompleteRegisterDto>
         {
             RuleFor(x => x.InviteCode).MaximumLength(64);
             RuleFor(x => x.Specialization).NotEmpty().WithMessage("Укажите специализацию тренера.").MaximumLength(100);
-            RuleFor(x => x.ExperienceYears).InclusiveBetween(0, 80).WithMessage("Стаж должен быть от 0 до 80 лет.");
+            RuleFor(x => x.ExperienceYears)
+                .NotNull().WithMessage("Укажите стаж тренера в годах.")
+                .InclusiveBetween(0, 60).WithMessage("Стаж тренера должен быть от 0 до 60 лет.");
             RuleFor(x => x.Bio).MaximumLength(2000);
         });
     }

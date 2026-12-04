@@ -6,7 +6,7 @@ namespace GymManagementApi.Services;
 /// <summary>Keeps coach cards in step with coach accounts.</summary>
 public static class TrainerCards
 {
-    public const string DefaultSpecialization = "Personal Training & Strength";
+    public const string DefaultSpecialization = "Персональный тренинг";
 
     /// <summary>Restores the account's card or creates one. The caller saves changes.</summary>
     public static async Task EnsureAsync(

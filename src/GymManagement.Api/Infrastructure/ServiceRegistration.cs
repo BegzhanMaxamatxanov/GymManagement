@@ -39,6 +39,7 @@ public static class ServiceRegistration
         services.AddScoped<IExerciseRepository, ExerciseRepository>();
         services.AddScoped<IMembershipRepository, MembershipRepository>();
         services.AddScoped<IMembershipPlanRepository, MembershipPlanRepository>();
+        services.AddScoped<ISpecializationRepository, SpecializationRepository>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
         services.AddScoped<IWorkoutPlanRepository, WorkoutPlanRepository>();
         services.AddScoped<ICheckInRepository, CheckInRepository>();
@@ -76,6 +77,7 @@ public static class ServiceRegistration
         services.AddScoped<IMembershipLedger, MembershipLedger>();
         services.AddScoped<IMembershipService, MembershipService>();
         services.AddScoped<ITariffService, TariffService>();
+        services.AddScoped<ISpecializationService, SpecializationService>();
         services.AddScoped<IWorkoutPlanService, WorkoutPlanService>();
         services.AddScoped<ICheckInService, CheckInService>();
         services.AddScoped<IWalletService, WalletService>();

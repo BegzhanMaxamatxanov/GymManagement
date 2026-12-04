@@ -4148,57 +4148,6 @@ h1, h2, h3, h4, .brand-text {
 
 
 
-.auth-portal-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.45rem;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--border-carbon);
-  border-radius: var(--radius-md);
-  padding: 0.35rem;
-  margin-bottom: 0.85rem;
-}
-
-.auth-portal-tab {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-gray);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  padding: 0.52rem 0.4rem;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-  transition: all 0.2s ease;
-}
-
-.auth-portal-tab:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.auth-portal-tab.active[data-portal="User"] {
-  background: rgba(204, 255, 0, 0.14);
-  border-color: rgba(204, 255, 0, 0.5);
-  color: var(--neon-lime);
-}
-
-.auth-portal-tab.active[data-portal="Trainer"] {
-  background: rgba(0, 240, 255, 0.14);
-  border-color: rgba(0, 240, 255, 0.5);
-  color: var(--accent-cyan);
-}
-
-.auth-portal-tab.active[data-portal="Admin"] {
-  background: rgba(245, 176, 65, 0.16);
-  border-color: rgba(245, 176, 65, 0.55);
-  color: var(--accent-gold);
-}
-
 .auth-mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -4407,3 +4356,9 @@ button.pr-box { font: inherit; color: inherit; text-align: left; cursor: pointer
   .navbar .nav-left-group { flex: 0 0 auto; min-width: 0; }
   .landing-hero-title { font-size: clamp(2rem, 10.5vw, 3.2rem) !important; overflow-wrap: anywhere; }
 }
+
+/* Specialization list in the admin panel */
+.spec-list { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.spec-chip { display: inline-flex; align-items: center; gap: 0.4rem; border: 1px solid var(--border-carbon); border-radius: 999px; padding: 0.25rem 0.4rem 0.25rem 0.75rem; font-size: 0.8rem; }
+.spec-chip button { background: none; border: 0; color: #ff6b78; cursor: pointer; font-size: 0.8rem; line-height: 1; padding: 0.15rem; }
+select.auth-input { appearance: auto; color-scheme: dark; }

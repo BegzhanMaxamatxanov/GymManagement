@@ -61,6 +61,7 @@ EF Core migrations, applied at startup; a failure stops the application. Databas
 - Wallets are topped up only by an administrator; there is no online payment.
 - Bookings use `DateOnly` / `TimeOnly` in the club's time zone (`IClubClock`, `Club` options); sessions require a membership; double booking is also prevented by partial unique indexes.
 - Cancelling bookings as a side effect (blocking, role change, trainer archive) goes through `BookingCancellation`, which also notifies.
+- A coach specialization must come from the `Specializations` table (`ISpecializationService.ResolveAsync`); cards store the name, so a card may keep a value later removed from the list. The starting list lives in the `Specializations` and `MoreSpecializations` migrations; extend it from the admin panel, not with an enum.
 - Trainers are archived, not deleted. Accounts are anonymised, not deleted (`AccountCleanupService`).
 - Security-relevant actions are written with `IAuditService.StageAsync` inside the same transaction.
 

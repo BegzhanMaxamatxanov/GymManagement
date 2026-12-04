@@ -405,6 +405,27 @@ namespace GymManagement.Persistence.Migrations
                     b.ToTable("SessionBookings");
                 });
 
+            modelBuilder.Entity("GymManagementApi.Models.Specialization", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Specializations");
+                });
+
             modelBuilder.Entity("GymManagementApi.Models.StaffInvite", b =>
                 {
                     b.Property<int>("Id")

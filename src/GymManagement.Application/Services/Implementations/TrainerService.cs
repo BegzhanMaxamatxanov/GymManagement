@@ -15,6 +15,7 @@ public class TrainerService : ITrainerService
     private readonly ITrainerRepository _trainers;
     private readonly IBookingRepository _bookings;
     private readonly IUserRepository _users;
+    private readonly ISpecializationService _specializations;
     private readonly IMediaCleanup _media;
     private readonly IAuditService _audit;
     private readonly IClubClock _clock;
@@ -23,12 +24,13 @@ public class TrainerService : ITrainerService
     private readonly IValidator<UpdateTrainerProfileDto> _profileValidator;
 
     public TrainerService(ITrainerRepository trainers, IBookingRepository bookings, IUserRepository users,
-        IMediaCleanup media, IAuditService audit, IClubClock clock, IValidator<CreateTrainerDto> createValidator,
+        ISpecializationService specializations, IMediaCleanup media, IAuditService audit, IClubClock clock, IValidator<CreateTrainerDto> createValidator,
         IValidator<UpdateTrainerDto> updateValidator, IValidator<UpdateTrainerProfileDto> profileValidator)
     {
         _trainers = trainers;
         _bookings = bookings;
         _users = users;
+        _specializations = specializations;
         _media = media;
         _audit = audit;
         _clock = clock;
@@ -57,11 +59,12 @@ public class TrainerService : ITrainerService
         if (await _createValidator.CheckAsync<CreateTrainerDto, TrainerDto>(dto) is { } invalid) return invalid;
         if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl)) return ServiceResult<TrainerDto>.Failure(BadImage);
         if (await CheckLinkAsync(dto.UserId, null) is { } problem) return problem;
+        if (await _specializations.ResolveAsync(dto.Specialization) is not { } specialization) return UnknownSpecialization();
 
         var trainer = new Trainer
         {
             Name = dto.Name.Trim(),
-            Specialization = dto.Specialization.Trim(),
+            Specialization = specialization,
             ExperienceYears = dto.ExperienceYears,
             ImageUrl = (dto.ImageUrl ?? string.Empty).Trim(),
             Bio = (dto.Bio ?? string.Empty).Trim(),
@@ -81,10 +84,11 @@ public class TrainerService : ITrainerService
         if (trainer == null) return Missing();
         if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl, trainer.ImageUrl)) return ServiceResult<TrainerDto>.Failure(BadImage);
         if (await CheckLinkAsync(dto.UserId, id) is { } problem) return problem;
+        if (await ResolveForCardAsync(dto.Specialization, trainer) is not { } specialization) return UnknownSpecialization();
 
         var previousImage = trainer.ImageUrl;
         trainer.Name = dto.Name.Trim();
-        trainer.Specialization = dto.Specialization.Trim();
+        trainer.Specialization = specialization;
         trainer.ExperienceYears = dto.ExperienceYears;
         trainer.UserId = dto.UserId;
         if (dto.ImageUrl != null) trainer.ImageUrl = dto.ImageUrl.Trim();
@@ -102,8 +106,10 @@ public class TrainerService : ITrainerService
         if (trainer == null || trainer.IsArchived) return NoCard<TrainerDto>();
         if (!MediaUrlValidator.IsSafeImageUrl(dto.ImageUrl, trainer.ImageUrl)) return ServiceResult<TrainerDto>.Failure(BadImage);
 
+        if (await ResolveForCardAsync(dto.Specialization, trainer) is not { } specialization) return UnknownSpecialization();
+
         var previousImage = trainer.ImageUrl;
-        trainer.Specialization = dto.Specialization.Trim();
+        trainer.Specialization = specialization;
         trainer.ExperienceYears = dto.ExperienceYears;
         if (dto.ImageUrl != null) trainer.ImageUrl = dto.ImageUrl.Trim();
         if (dto.Bio != null) trainer.Bio = dto.Bio.Trim();
@@ -150,6 +156,15 @@ public class TrainerService : ITrainerService
         return ServiceResult<List<ClientDto>>.Success(
             clients.Select(c => new ClientDto(c.Id, c.Name, c.Email, c.PhoneNumber)).ToList());
     }
+
+    /// <summary>A card may keep a value that has since been removed from the list.</summary>
+    private async Task<string?> ResolveForCardAsync(string requested, Trainer card) =>
+        string.Equals(requested.Trim(), card.Specialization, StringComparison.OrdinalIgnoreCase)
+            ? card.Specialization
+            : await _specializations.ResolveAsync(requested);
+
+    private static ServiceResult<TrainerDto> UnknownSpecialization() =>
+        ServiceResult<TrainerDto>.Failure("Выберите специализацию из списка.");
 
     private async Task<ServiceResult<TrainerDto>?> CheckLinkAsync(int? userId, int? trainerId)
     {

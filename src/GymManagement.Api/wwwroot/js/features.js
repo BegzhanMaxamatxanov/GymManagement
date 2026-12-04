@@ -958,3 +958,65 @@ document.addEventListener("keydown", event => {
   const open = [...document.querySelectorAll('[role="dialog"]:not(.hidden)')].pop();
   open?.querySelector(".modal-close-btn")?.click();
 });
+
+// ==========================================================
+// COACH SPECIALIZATIONS (a list stored on the server)
+// ==========================================================
+let specializationsCache = [];
+
+async function loadSpecializations() {
+  try {
+    specializationsCache = await api("/api/specializations") || [];
+  } catch (err) {
+    console.warn("Could not load specializations:", err);
+  }
+  fillSpecializationSelect("regTrSpec");
+  renderSpecializationManager();
+}
+
+/** Fills a select with the list. A current value that was removed from the list stays selectable. */
+function fillSpecializationSelect(selectId, current) {
+  const select = document.getElementById(selectId);
+  if (!select) return;
+  const wanted = current ?? select.value;
+  const names = specializationsCache.map(s => s.name);
+  if (wanted && !names.includes(wanted)) names.unshift(wanted);
+  const placeholder = currentApexLang === "ru" ? "Выберите специализацию" : "Choose a specialization";
+  select.innerHTML = `<option value="">${placeholder}</option>`
+    + names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join("");
+  select.value = wanted || "";
+}
+
+function renderSpecializationManager() {
+  const box = document.getElementById("specList");
+  if (!box) return;
+  const remove = currentApexLang === "ru" ? "Удалить" : "Remove";
+  box.innerHTML = specializationsCache.map(s => `
+    <span class="spec-chip">${escapeHtml(s.name)}
+      <button type="button" onclick="handleDeleteSpecialization(${Number(s.id)})" aria-label="${remove}: ${escapeHtml(s.name)}" title="${remove}">✕</button>
+    </span>`).join("");
+}
+
+async function handleAddSpecialization(e) {
+  e.preventDefault();
+  const input = document.getElementById("specNewName");
+  await withBusyButton("specAddBtn", async () => {
+    await api("/api/specializations", "POST", { name: input.value.trim() });
+    input.value = "";
+    await loadSpecializations();
+  });
+}
+
+async function handleDeleteSpecialization(id) {
+  const entry = specializationsCache.find(s => Number(s.id) === Number(id));
+  if (!entry) return;
+  if (!confirm(currentApexLang === "ru"
+    ? `Убрать «${entry.name}» из списка? У тренеров, которые её выбрали, она сохранится.`
+    : `Remove "${entry.name}" from the list? Coaches who chose it keep it.`)) return;
+  try {
+    await api(`/api/specializations/${id}`, "DELETE");
+    await loadSpecializations();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}

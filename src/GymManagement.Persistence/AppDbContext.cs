@@ -13,6 +13,7 @@ public class AppDbContext : DbContext
 
     public DbSet<User> Users => Set<User>();
     public DbSet<Trainer> Trainers => Set<Trainer>();
+    public DbSet<Specialization> Specializations => Set<Specialization>();
     public DbSet<Exercise> Exercises => Set<Exercise>();
     public DbSet<WorkoutPlan> WorkoutPlans => Set<WorkoutPlan>();
     public DbSet<WorkoutExercise> WorkoutExercises => Set<WorkoutExercise>();
@@ -88,6 +89,12 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<PersonalRecord>(entity =>
         {
             entity.HasKey(r => new { r.UserId, r.Lift });
+        });
+
+        modelBuilder.Entity<Specialization>(entity =>
+        {
+            entity.Property(s => s.Name).HasMaxLength(100);
+            entity.HasIndex(s => s.Name).IsUnique();
         });
 
         modelBuilder.Entity<MembershipPlan>(entity =>

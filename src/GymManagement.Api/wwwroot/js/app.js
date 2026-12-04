@@ -64,6 +64,7 @@ document.addEventListener("DOMContentLoaded", () => {
     loadExercises();
   }
   loadClubInfo().then(loadTariffs);
+  loadSpecializations();
   loadCoaches();
 
   setupScrollEffects();
@@ -746,7 +747,6 @@ function renderAuthState() {
 
 // PORTAL AUTH HELPERS
 const KEY_LAST_LOGIN = "apex_last_login";
-let authPortalRole = "User";
 let authMode = "login";
 let regFlowState = {
   step: 1,
@@ -804,12 +804,6 @@ function backToLoginCredentials() {
   if (otpEl) otpEl.value = "";
 }
 
-function formatRoleDisplayName(role, isRu) {
-  if (role === "Admin") return isRu ? "Админ" : "Admin";
-  if (role === "Trainer") return isRu ? "Тренер" : "Coach";
-  return isRu ? "Атлет" : "Athlete";
-}
-
 function hidePortalMismatchBanner() {
   const banner = document.getElementById("portalMismatchBanner");
   if (banner) banner.classList.add("hidden");
@@ -817,150 +811,53 @@ function hidePortalMismatchBanner() {
 
 function updateAuthPortalCopy() {
   const isRu = (currentApexLang === "ru");
-  const heroTag = document.getElementById("authHeroTag");
-  const heroTitle = document.getElementById("authHeroTitle");
-  const heroSub = document.getElementById("authHeroSub");
-  const heroChips = document.getElementById("authHeroChips");
-  const portalTabs = document.getElementById("authPortalTabs");
-  const loginTitle = document.getElementById("authLoginTitle");
-  const loginSub = document.getElementById("authLoginSub");
-  const loginEmail = document.getElementById("loginEmail");
-  const noAccPrompt = document.getElementById("authPromptNoAcc");
-  const loginBtn = document.getElementById("loginSubmitBtn");
+  const copy = authMode === "register"
+    ? {
+        tag: isRu ? "РЕГИСТРАЦИЯ APEX" : "APEX ONBOARDING",
+        title: isRu ? '3 ПРОСТЫХ ШАГА.<br><span class="text-lime">БЫСТРЫЙ СТАРТ.</span>' : '3 SIMPLE STEPS.<br><span class="text-lime">FAST START.</span>',
+        sub: isRu
+          ? "1. Введите имя и Email → 2. Подтвердите код из письма → 3. Выберите роль: Атлет или Тренер."
+          : "1. Enter your name and Email → 2. Verify code from inbox → 3. Choose Athlete or Trainer.",
+        chips: isRu ? ["✉️ КОД НА EMAIL", "🏃 АТЛЕТ / ⚡ ТРЕНЕР", "🔐 БЕЗОПАСНЫЙ ВХОД"] : ["✉️ EMAIL CODE", "🏃 ATHLETE / ⚡ TRAINER", "🔐 SECURE SIGN IN"]
+      }
+    : {
+        tag: "APEX GYM",
+        title: isRu ? 'СНАЧАЛА ТРЕНИРОВКА.<br><span class="text-lime">ПОТОМ РАЗБЛОКИРОВКА.</span>' : 'TRAIN FIRST.<br><span class="text-lime">UNLOCK LATER.</span>',
+        sub: isRu ? "Абонемент, записи к тренерам, программы тренировок и пропуск в зал." : "Membership, coach bookings, workout plans and your gate pass.",
+        chips: isRu ? ["📅 ЗАПИСИ", "📋 ПРОГРАММЫ", "🎟️ ПРОПУСК"] : ["📅 BOOKINGS", "📋 PLANS", "🎟️ GATE PASS"]
+      };
 
-  if (portalTabs) {
-    portalTabs.classList.toggle("hidden", authMode === "register");
-  }
-
-  if (authMode === "register") {
-    if (heroTag) heroTag.textContent = isRu ? "РЕГИСТРАЦИЯ APEX" : "APEX ONBOARDING";
-    if (heroTitle) {
-      heroTitle.innerHTML = isRu
-        ? '3 ПРОСТЫХ ШАГА.<br><span class="text-lime">БЫСТРЫЙ СТАРТ.</span>'
-        : '3 SIMPLE STEPS.<br><span class="text-lime">FAST START.</span>';
-    }
-    if (heroSub) {
-      heroSub.textContent = isRu
-        ? "1. Введите имя и Email → 2. Подтвердите код из письма → 3. Выберите роль: Атлет или Тренер."
-        : "1. Enter your name and Email → 2. Verify code from inbox → 3. Choose Athlete or Trainer.";
-    }
-    if (heroChips) {
-      const chips = isRu
-        ? ["✉️ КОД НА EMAIL", "🏃 АТЛЕТ / ⚡ ТРЕНЕР", "🔐 БЕЗОПАСНЫЙ ВХОД"]
-        : ["✉️ EMAIL CODE", "🏃 ATHLETE / ⚡ TRAINER", "🔐 SECURE SIGN IN"];
-      heroChips.innerHTML = chips.map(c => `<span class="badge badge-Active">${c}</span>`).join("");
-    }
-    return;
-  }
-
-  const copyMap = {
-    User: {
-      tag: "APEX PERFORMANCE OS",
-      heroTitle: isRu ? 'СНАЧАЛА ТРЕНИРОВКА.<br><span class="text-lime">ПОТОМ РАЗБЛОКИРОВКА.</span>' : 'TRAIN FIRST.<br><span class="text-lime">UNLOCK LATER.</span>',
-      heroSub: isRu
-        ? "Выполняй ежедневные тренировки, укрепляй дисциплину, бронируй тренеров и открывай доступ к клубному пропуску."
-        : "Complete daily workouts, track PRs, book master coaches and manage your digital RFID club pass.",
-      chips: isRu ? ["⚡ 100% ФОКУС", "🛡️ АБОНЕМЕНТ", "📊 NFC ПРОПУСК"] : ["⚡ 100% FOCUS", "🛡️ CLUB PASS", "📊 NFC CHECK-IN"],
-      loginTitle: isRu ? "ВХОД ДЛЯ АТЛЕТА" : "ATHLETE PORTAL",
-      loginSub: isRu ? "Войдите в личный кабинет клиента клуба APEX." : "Sign in to your personal athlete dashboard.",
-      placeholder: "user@gym.com",
-      noAccHtml: isRu
-        ? `Нет аккаунта? <a onclick="toggleAuthMode('register')">Зарегистрироваться</a>`
-        : `No account yet? <a onclick="toggleAuthMode('register')">Create account</a>`,
-      btnBg: "var(--neon-lime)",
-      btnFg: "#080a09"
-    },
-    Trainer: {
-      tag: "COACH STUDIO PORTAL",
-      heroTitle: isRu ? 'ВЕДИ АТЛЕТОВ<br><span class="text-cyan">К РЕЗУЛЬТАТУ.</span>' : 'COACH CHAMPIONS.<br><span class="text-cyan">BUILD DISCIPLINE.</span>',
-      heroSub: isRu
-        ? "Персональное расписание клиентов, конструктор программ тренировок, загрузка видеоразборов и ваш профиль в каталоге."
-        : "Manage client bookings, author training programs, upload technique media and update your coach profile.",
-      chips: isRu ? ["📅 ЗАПИСИ КЛИЕНТОВ", "📋 ПРОГРАММЫ", "🎬 МЕДИАБАЗА"] : ["📅 CLIENT SESSIONS", "📋 WORKOUT PLANS", "🎬 MEDIA LAB"],
-      loginTitle: isRu ? "ВХОД ДЛЯ ТРЕНЕРА" : "COACH PORTAL LOGIN",
-      loginSub: isRu ? "Отдельный вход для тренерского состава клуба APEX." : "Dedicated workspace sign-in for APEX coaching staff.",
-      placeholder: "trainer@gym.com",
-      noAccHtml: isRu
-        ? `Новый тренер клуба? <a onclick="toggleAuthMode('register')">Пройти регистрацию</a>`
-        : `New club coach? <a onclick="toggleAuthMode('register')">Register now</a>`,
-      btnBg: "var(--accent-cyan)",
-      btnFg: "#050a0c"
-    },
-    Admin: {
-      tag: "ADMIN CONTROL CENTER",
-      heroTitle: isRu ? 'ПОЛНЫЙ КОНТРОЛЬ<br><span style="color:var(--accent-gold);">КЛУБА 24/7.</span>' : 'FULL CLUB<br><span style="color:var(--accent-gold);">CONTROL 24/7.</span>',
-      heroSub: isRu
-        ? "Управление записями на ресепшене, абонементами, тренерским штатом, инвайт-кодами, выручкой и турникетами СКУД."
-        : "Manage reception bookings, memberships, coaching staff, invite codes, revenue analytics and gate ACS.",
-      chips: isRu ? ["💰 АНАЛИТИКА", "🔑 ИНВАЙТ-КОДЫ", "📡 СКУД КОНТРОЛЬ"] : ["💰 REVENUE KPI", "🔑 STAFF INVITES", "📡 ACS GATES"],
-      loginTitle: isRu ? "ВХОД ДЛЯ АДМИНИСТРАТОРА" : "ADMIN PORTAL LOGIN",
-      loginSub: isRu ? "Служебный портал управляющих и администраторов зала." : "Restricted club administration and reception portal.",
-      placeholder: "admin@gym.com",
-      noAccHtml: isRu
-        ? `Новый пользователь? <a onclick="toggleAuthMode('register')">Регистрация Атлета / Тренера</a>`
-        : `New user? <a onclick="toggleAuthMode('register')">Register Athlete / Coach</a>`,
-      btnBg: "var(--accent-gold)",
-      btnFg: "#0b0905"
-    }
+  const set = (id, html) => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
   };
-
-  const cfg = copyMap[authPortalRole] || copyMap.User;
-  if (heroTag) heroTag.textContent = cfg.tag;
-  if (heroTitle) heroTitle.innerHTML = cfg.heroTitle;
-  if (heroSub) heroSub.textContent = cfg.heroSub;
-  if (heroChips) heroChips.innerHTML = cfg.chips.map(c => `<span class="badge badge-Active">${c}</span>`).join("");
-  if (loginTitle) loginTitle.textContent = cfg.loginTitle;
-  if (loginSub) loginSub.textContent = cfg.loginSub;
-  if (loginEmail && !loginEmail.value) loginEmail.placeholder = cfg.placeholder;
-  if (noAccPrompt) noAccPrompt.innerHTML = cfg.noAccHtml;
-  if (loginBtn && !loginBtn.disabled) {
-    loginBtn.style.background = cfg.btnBg;
-    loginBtn.style.color = cfg.btnFg;
-  }
-
-  document.querySelectorAll("#authPortalTabs .auth-portal-tab").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.portal === authPortalRole);
-  });
+  set("authHeroTag", copy.tag);
+  set("authHeroTitle", copy.title);
+  set("authHeroSub", copy.sub);
+  set("authHeroChips", copy.chips.map(c => `<span class="badge badge-Active">${c}</span>`).join(""));
+  set("authLoginTitle", isRu ? "ВХОД В АККАУНТ" : "SIGN IN");
+  set("authLoginSub", isRu ? "Введите Email и пароль — откроется ваш кабинет." : "Enter your email and password to open your workspace.");
+  set("authPromptNoAcc", isRu
+    ? `Нет аккаунта? <a onclick="toggleAuthMode('register')">Зарегистрироваться</a>`
+    : `No account yet? <a onclick="toggleAuthMode('register')">Create account</a>`);
 
   const subEl = document.getElementById("loginOtpSubtitle");
   if (subEl && loginOtpState.challengeToken) {
-    const tgt = loginOtpState.maskedTarget || loginOtpState.email || "";
-    subEl.textContent = formatOtpDeliveryNotice("Email", tgt, isRu).hint;
+    const target = loginOtpState.maskedTarget || loginOtpState.email || "";
+    subEl.textContent = formatOtpDeliveryNotice("Email", target, isRu).hint;
   }
 }
 
-function setAuthPortalRole(role) {
-  if (!["User", "Trainer", "Admin"].includes(role)) role = "User";
-  authPortalRole = role;
-  hidePortalMismatchBanner();
-  closePasswordReset();
-  backToLoginCredentials();
-  const emailEl = document.getElementById("loginEmail");
-  const passEl = document.getElementById("loginPassword");
-  if (emailEl && passEl) {
-    const last = readRememberedLogin();
-    emailEl.value = last?.role === role ? last.email : "";
-    passEl.value = "";
-  }
-  updateAuthPortalCopy();
-}
-
-function openAuthPortal(role = "User", mode = "login") {
+/** Opens the sign-in or registration form; registrationRole preselects the role of a new account. */
+function openAuthPortal(mode = "login", registrationRole = "User") {
   if (currentUser) {
     navigateTo(getDefaultHomeView(currentUser.role));
     return;
   }
   navigateTo("auth");
-  setAuthPortalRole(role);
+  closePasswordReset();
+  regFlowState.role = registrationRole === "Trainer" ? "Trainer" : "User";
   toggleAuthMode(mode);
-}
-
-function switchAuthToMismatchRole(targetRole) {
-  const emailVal = document.getElementById("loginEmail")?.value || "";
-  setAuthPortalRole(targetRole);
-  const emailEl = document.getElementById("loginEmail");
-  if (emailEl && emailVal) emailEl.value = emailVal;
-  document.getElementById("loginPassword")?.focus();
 }
 
 function continuePendingRegistration(emailVal) {
@@ -984,7 +881,6 @@ function applyAuthenticatedSession(res, successMsg) {
 
 function populateRememberedLogin() {
   const last = readRememberedLogin();
-  if (last) authPortalRole = last.role;
   const emailEl = document.getElementById("loginEmail");
   const passEl = document.getElementById("loginPassword");
   if (emailEl && passEl) {
@@ -994,10 +890,9 @@ function populateRememberedLogin() {
   updateAuthPortalCopy();
 }
 
-async function performLogin(email, password, expectedRoleOverride = undefined) {
+async function performLogin(email, password) {
   const btn = document.getElementById("loginSubmitBtn");
   const isRu = (currentApexLang === "ru");
-  const expectedRole = expectedRoleOverride !== undefined ? expectedRoleOverride : authPortalRole;
   hidePortalMismatchBanner();
   if (btn) {
     btn.disabled = true;
@@ -1005,8 +900,7 @@ async function performLogin(email, password, expectedRoleOverride = undefined) {
   }
 
   try {
-    const payload = expectedRole ? { email, password, expectedRole } : { email, password };
-    const res = await api("/api/auth/login", "POST", payload);
+    const res = await api("/api/auth/login", "POST", { email, password });
 
     if (res && res.requiresTwoFactor) {
       const target = res.maskedTarget || email;
@@ -1041,22 +935,6 @@ async function performLogin(email, password, expectedRoleOverride = undefined) {
       if (switchBtn) {
         switchBtn.textContent = isRu ? "Продолжить регистрацию →" : "Continue registration →";
         switchBtn.onclick = () => continuePendingRegistration(email);
-      }
-      if (banner) banner.classList.remove("hidden");
-    } else if (err.status === 403 && err.actualRole) {
-      const banner = document.getElementById("portalMismatchBanner");
-      const textEl = document.getElementById("portalMismatchText");
-      const switchBtn = document.getElementById("portalMismatchSwitchBtn");
-      const actualName = formatRoleDisplayName(err.actualRole, isRu);
-      const selName = formatRoleDisplayName(expectedRole, isRu);
-      if (textEl) {
-        textEl.textContent = isRu
-          ? `Аккаунт имеет роль «${actualName}», а сейчас открыт портал «${selName}».`
-          : `This account is registered as "${actualName}", not "${selName}".`;
-      }
-      if (switchBtn) {
-        switchBtn.textContent = isRu ? `Переключить на портал «${actualName}» →` : `Switch to ${actualName} portal →`;
-        switchBtn.onclick = () => switchAuthToMismatchRole(err.actualRole);
       }
       if (banner) banner.classList.remove("hidden");
     }
@@ -1262,7 +1140,7 @@ async function handleLogin(e) {
     return;
   }
 
-  await performLogin(email, password, authPortalRole);
+  await performLogin(email, password);
 }
 
 // ====================================================
@@ -1329,6 +1207,8 @@ function selectRegistrationRole(role) {
     card.classList.toggle("selected", card.dataset.regRole === regFlowState.role);
   });
 
+  if (isTrainer) loadSpecializations();
+
   const trainerBox = document.getElementById("regTrainerFields");
   if (trainerBox) trainerBox.classList.toggle("hidden", !isTrainer);
 
@@ -1362,12 +1242,12 @@ function resetRegistrationWizard(clearInputs = true) {
     role: "User"
   };
   if (clearInputs) {
-    ["regName", "regEmail", "regOtpCode", "regPassword", "regPhone", "regTrSpec", "regTrBio"].forEach(id => {
+    ["regName", "regEmail", "regOtpCode", "regPassword", "regPhone", "regTrSpec"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = "";
     });
     const expEl = document.getElementById("regTrExp");
-    if (expEl) expEl.value = "3";
+    if (expEl) expEl.value = "";
     const termsEl = document.getElementById("regAcceptTerms");
     if (termsEl) termsEl.checked = false;
   }
@@ -1494,7 +1374,6 @@ async function handleRegStep2Submit(e) {
     regFlowState.registrationToken = res.registrationToken;
     regFlowState.name = res.name || regFlowState.name;
     regFlowState.email = res.email || regFlowState.email;
-    regFlowState.role = (authPortalRole === "Trainer") ? "Trainer" : "User";
     goToRegStep(3);
     showToast(isRu ? "Email подтверждён! Выберите роль и задайте пароль." : "Email verified! Choose your role and password.", "success");
   } catch (err) {
@@ -1538,17 +1417,21 @@ async function handleRegStep3Submit(e) {
   };
 
   if (role === "Trainer") {
-    const specialization = document.getElementById("regTrSpec")?.value.trim() || "";
-    const experienceYears = parseInt(document.getElementById("regTrExp")?.value || "3", 10);
-    const bio = document.getElementById("regTrBio")?.value.trim() || "";
+    const specialization = document.getElementById("regTrSpec")?.value || "";
+    const experienceRaw = document.getElementById("regTrExp")?.value.trim() || "";
+    const experienceYears = Number(experienceRaw);
     if (!specialization) {
-      showToast(isRu ? "Укажите вашу специализацию" : "Enter your specialization", "error");
+      showToast(isRu ? "Выберите специализацию" : "Choose your specialization", "error");
       document.getElementById("regTrSpec")?.focus();
       return;
     }
+    if (experienceRaw === "" || !Number.isInteger(experienceYears) || experienceYears < 0 || experienceYears > 60) {
+      showToast(isRu ? "Укажите стаж работы: от 0 до 60 лет" : "Enter your experience: 0 to 60 years", "error");
+      document.getElementById("regTrExp")?.focus();
+      return;
+    }
     payload.specialization = specialization;
-    payload.experienceYears = Number.isNaN(experienceYears) ? 3 : experienceYears;
-    payload.bio = bio;
+    payload.experienceYears = experienceYears;
   }
 
   const btn = document.getElementById("regStep3SubmitBtn");
@@ -1985,33 +1868,18 @@ function renderCoaches(list) {
 }
 
 function applyCoachFilter(category = "All") {
-  activeCoachCategory = category || "All";
-  if (activeCoachCategory === "All") {
-    renderCoaches(trainersCache);
-    return;
-  }
-
-  const categoryKeywords = {
-    "Strength": ["strength", "power", "weightlifting", "силов"],
-    "Weight Loss": ["weight loss", "weight", "nutrition", "cardio", "conditioning", "hyrox", "metabolic", "снижен", "похуд"],
-    "Bodybuilding": ["bodybuilding", "hypertrophy", "physique", "бодибилд", "гипертроф"],
-    "Cardio": ["cardio", "hyrox", "conditioning", "endurance", "crossfit", "кардио", "выносл"],
-    "Beginner": ["beginner", "posture", "corrective", "habit", "начал"]
-  };
-  const keywords = categoryKeywords[activeCoachCategory] || [activeCoachCategory.toLowerCase()];
-
-  const filtered = trainersCache.filter(c => {
-    if (c.category && c.category === activeCoachCategory) return true;
-    const text = `${c.specialization || ""} ${c.bio || ""}`.toLowerCase();
-    return keywords.some(kw => text.includes(kw));
-  });
-  renderCoaches(filtered);
+  const used = [...new Set(trainersCache.map(c => c.specialization).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  activeCoachCategory = used.includes(category) ? category : "All";
+  renderCoachFilterChips(used);
+  renderCoaches(activeCoachCategory === "All" ? trainersCache : trainersCache.filter(c => c.specialization === activeCoachCategory));
 }
 
-function filterCoaches(category, btnEl) {
-  btnEl.closest(".filter-chips-row").querySelectorAll(".filter-chip-btn").forEach(b => b.classList.remove("active"));
-  btnEl.classList.add("active");
-  applyCoachFilter(category);
+function renderCoachFilterChips(specializations) {
+  const row = document.getElementById("coachFilterRow");
+  if (!row) return;
+  const all = currentApexLang === "ru" ? "Все" : "All";
+  row.innerHTML = ["All", ...specializations].map(value => `
+    <button type="button" class="filter-chip-btn ${value === activeCoachCategory ? "active" : ""}" data-spec="${escapeHtml(value)}" onclick="applyCoachFilter(this.dataset.spec)">${escapeHtml(value === "All" ? all : translateTerm(value))}</button>`).join("");
 }
 
 async function openCoachBookingModalById(id) {
@@ -2447,6 +2315,8 @@ async function populateTrainerUserSelect(selectedUserId = null, currentTrainerId
 }
 
 async function openAddTrainerModal() {
+  await loadSpecializations();
+  fillSpecializationSelect("newTrainerSpec", "");
   if (!currentUser || currentUser.role !== "Admin") return;
   const isRu = (currentApexLang === "ru");
   document.querySelector("#trainerModal form")?.reset();
@@ -2461,13 +2331,14 @@ async function openAddTrainerModal() {
 }
 
 async function openEditTrainerModal(id) {
+  await loadSpecializations();
   if (!currentUser || currentUser.role !== "Admin") return;
   const coach = [...adminTrainerList, ...trainersCache].find(c => Number(c.id) === Number(id));
   if (!coach) return;
   const isRu = (currentApexLang === "ru");
   document.getElementById("editTrainerId").value = coach.id;
   document.getElementById("newTrainerName").value = coach.name || "";
-  document.getElementById("newTrainerSpec").value = coach.specialization || "";
+  fillSpecializationSelect("newTrainerSpec", coach.specialization || "");
   document.getElementById("newTrainerExp").value = coach.experienceYears ?? 5;
   document.getElementById("newTrainerImageUrl").value = coach.imageUrl || "";
   document.getElementById("newTrainerBio").value = coach.bio || "";
@@ -2761,7 +2632,7 @@ async function handleSaveTrainer(e) {
   const isRu = (currentApexLang === "ru");
   const editId = document.getElementById("editTrainerId")?.value || "";
   const name = document.getElementById("newTrainerName").value.trim();
-  const specialization = document.getElementById("newTrainerSpec").value.trim();
+  const specialization = document.getElementById("newTrainerSpec").value;
   const experienceYears = parseInt(document.getElementById("newTrainerExp")?.value || "5", 10);
   const bio = document.getElementById("newTrainerBio").value.trim();
   const imageUrl = document.getElementById("newTrainerImageUrl")?.value.trim() || "";
@@ -4218,7 +4089,7 @@ function populateTrainerOwnProfileForm() {
     return;
   }
   if (saveBtn) saveBtn.disabled = false;
-  specEl.value = me.specialization || "";
+  fillSpecializationSelect("trOwnSpecInput", me.specialization || "");
   expEl.value = me.experienceYears ?? 5;
   photoEl.value = me.imageUrl || "";
   bioEl.value = me.bio || "";
@@ -4517,6 +4388,7 @@ function renderAdminActiveTab() {
   if (adminActiveTab === "trainers") renderAdminTrainers();
   if (adminActiveTab === "catalog") renderAdminCatalog();
   if (adminActiveTab === "finance") loadAdminFinance();
+  if (adminActiveTab === "trainers") loadSpecializations();
   if (adminActiveTab === "users") {
     renderAdminTrainerRequests();
     renderAdminUsers();
@@ -5392,7 +5264,7 @@ function openAdminCreateStaffModal(defaultRole = "Trainer") {
     if (el) el.value = "";
   });
   const specEl = document.getElementById("admStaffSpecInput");
-  if (specEl) specEl.value = "Strength & Conditioning";
+  fillSpecializationSelect("admStaffSpecInput", "");
   const expEl = document.getElementById("admStaffExpInput");
   if (expEl) expEl.value = "3";
   openModal("adminCreateStaffModal");
@@ -5411,7 +5283,7 @@ async function handleAdminCreateStaffSubmit(e) {
   const email = document.getElementById("admStaffEmailInput")?.value.trim() || "";
   const phoneNumber = document.getElementById("admStaffPhoneInput")?.value.trim() || "";
   const password = document.getElementById("admStaffPassInput")?.value || "";
-  const specialization = document.getElementById("admStaffSpecInput")?.value.trim() || "Strength & Conditioning";
+  const specialization = document.getElementById("admStaffSpecInput")?.value || null;
   const experienceYears = parseInt(document.getElementById("admStaffExpInput")?.value || "3", 10);
   const bio = document.getElementById("admStaffBioInput")?.value.trim() || "";
   const btn = document.getElementById("admStaffSubmitBtn");

@@ -63,7 +63,10 @@ public class CompleteRegisterDto
 
     public string? InviteCode { get; set; }
     public string? Specialization { get; set; }
-    public int ExperienceYears { get; set; }
+
+    /// <summary>Required for coach applicants.</summary>
+    public int? ExperienceYears { get; set; }
+
     public string? Bio { get; set; }
     public string? ImageUrl { get; set; }
 }
