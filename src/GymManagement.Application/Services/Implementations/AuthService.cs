@@ -375,15 +375,24 @@ public class AuthService : IAuthService
             user.RegistrationToken = null;
             user.RegistrationTokenExpiresAtUnix = 0;
 
+            var resolvedSpecialization = string.Empty;
+            var expYears = dto.ExperienceYears ?? 0;
+            var cleanBio = string.IsNullOrWhiteSpace(dto.Bio) ? string.Empty : dto.Bio.Trim();
+
+            if (dto.Role == UserRole.Trainer)
+            {
+                TrainerActivityCatalog.TryResolve(dto.ActivityType, dto.Specialization, out _, out resolvedSpecialization);
+                user.RequestedSpecialization = resolvedSpecialization;
+                user.RequestedExperienceYears = expYears;
+                user.RequestedBio = string.IsNullOrEmpty(cleanBio) ? null : cleanBio;
+                user.TrainerRequestedAt = DateTime.UtcNow;
+            }
+
             if (isTrainerInviteFlow)
             {
                 user.Role = UserRole.Trainer;
                 user.Balance = 0m;
                 user.TrainerApprovalStatus = "Approved";
-                user.RequestedSpecialization = (dto.Specialization ?? string.Empty).Trim();
-                user.RequestedExperienceYears = dto.ExperienceYears;
-                user.RequestedBio = (dto.Bio ?? string.Empty).Trim();
-                user.TrainerRequestedAt = DateTime.UtcNow;
             }
             else if (isTrainerRequestFlow)
             {
@@ -391,10 +400,6 @@ public class AuthService : IAuthService
                 user.Role = UserRole.User;
                 user.Balance = 150.0m;
                 user.TrainerApprovalStatus = "Pending";
-                user.RequestedSpecialization = (dto.Specialization ?? string.Empty).Trim();
-                user.RequestedExperienceYears = dto.ExperienceYears;
-                user.RequestedBio = (dto.Bio ?? string.Empty).Trim();
-                user.TrainerRequestedAt = DateTime.UtcNow;
             }
             else
             {
@@ -414,9 +419,9 @@ public class AuthService : IAuthService
                 await _trainerRepository.AddAsync(new Trainer
                 {
                     Name = user.Name,
-                    Specialization = (dto.Specialization ?? string.Empty).Trim(),
-                    ExperienceYears = dto.ExperienceYears,
-                    Bio = (dto.Bio ?? string.Empty).Trim(),
+                    Specialization = resolvedSpecialization,
+                    ExperienceYears = expYears,
+                    Bio = cleanBio,
                     ImageUrl = imageUrl,
                     Rating = 5.0,
                     SessionsCount = 0,

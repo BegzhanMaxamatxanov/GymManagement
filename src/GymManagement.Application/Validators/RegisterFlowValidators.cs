@@ -1,6 +1,7 @@
 using FluentValidation;
 using GymManagementApi.DTOs;
 using GymManagementApi.Models;
+using GymManagementApi.Services;
 
 namespace GymManagementApi.Validators;
 
@@ -42,11 +43,12 @@ public class CompleteRegisterValidator : AbstractValidator<CompleteRegisterDto>
         {
             RuleFor(x => x.InviteCode)
                 .MaximumLength(64).When(x => !string.IsNullOrEmpty(x.InviteCode));
-            RuleFor(x => x.Specialization)
-                .NotEmpty().WithMessage("Укажите специализацию тренера.")
-                .MaximumLength(100);
+            RuleFor(x => x)
+                .Must(x => TrainerActivityCatalog.TryResolve(x.ActivityType, x.Specialization, out _, out _))
+                .WithMessage("Выберите вид деятельности тренера из списка.");
             RuleFor(x => x.ExperienceYears)
-                .InclusiveBetween(0, 80).WithMessage("Стаж должен быть от 0 до 80 лет.");
+                .NotNull().WithMessage("Укажите стаж тренера (в годах).")
+                .InclusiveBetween(0, 60).WithMessage("Стаж тренера должен быть от 0 до 60 лет.");
             RuleFor(x => x.Bio)
                 .MaximumLength(2000).When(x => !string.IsNullOrEmpty(x.Bio));
         });

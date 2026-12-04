@@ -5379,21 +5379,19 @@
 
                   <div id="regTrainerFields" class="hidden">
                     <div class="auth-role-notice" data-i18n="tr_reg_notice">
-                      ⚡ <strong>Заявка тренера:</strong> заполните данные и отправьте запрос. Инвайт-код не нужен — администратор подтвердит профиль в панели.
+                      ⚡ <strong>Заявка тренера:</strong> выберите вид деятельности и укажите стаж — описание «О себе» можно заполнить позже в профиле.
                     </div>
-                    <div style="display: grid; grid-template-columns: 1fr 120px; gap: 0.7rem;">
-                      <div class="form-group" style="margin-bottom: 0.8rem;">
-                        <label for="regTrSpec" data-i18n="trainer_modal_spec">СПЕЦИАЛИЗАЦИЯ</label>
-                        <input type="text" id="regTrSpec" class="auth-input" placeholder="Strength & Hypertrophy" maxlength="100">
+                    <div style="display: grid; grid-template-columns: 1fr 125px; gap: 0.7rem;">
+                      <div class="form-group" style="margin-bottom: 0.85rem;">
+                        <label for="regTrSpec" data-i18n="tr_reg_activity_lbl">ВИД ДЕЯТЕЛЬНОСТИ</label>
+                        <select id="regTrSpec" class="auth-input">
+                          <option value="">Выберите из списка...</option>
+                        </select>
                       </div>
-                      <div class="form-group" style="margin-bottom: 0.8rem;">
+                      <div class="form-group" style="margin-bottom: 0.85rem;">
                         <label for="regTrExp" data-i18n="trainer_modal_exp">СТАЖ (ЛЕТ)</label>
-                        <input type="number" id="regTrExp" class="auth-input" min="0" max="80" value="3">
+                        <input type="number" id="regTrExp" class="auth-input" min="0" max="60" placeholder="Напр: 3" value="">
                       </div>
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0.8rem;">
-                      <label for="regTrBio" data-i18n="tr_reg_bio_opt">О СЕБЕ И СЕРТИФИКАТЫ (ОПЦИОНАЛЬНО)</label>
-                      <textarea id="regTrBio" class="auth-input" rows="2" maxlength="2000" placeholder="Специализация, достижения, методика тренировок..."></textarea>
                     </div>
                   </div>
 
@@ -6502,8 +6500,8 @@
           <form onsubmit="handleSaveTrainerOwnProfile(event)">
             <div style="display:grid; grid-template-columns: 1fr 140px; gap:0.85rem;">
               <div class="form-group">
-                <label data-i18n="trainer_modal_spec">СПЕЦИАЛИЗАЦИЯ</label>
-                <input type="text" id="trOwnSpecInput" class="auth-input" required placeholder="Strength & Conditioning">
+                <label for="trOwnSpecInput" data-i18n="tr_reg_activity_lbl">ВИД ДЕЯТЕЛЬНОСТИ</label>
+                <select id="trOwnSpecInput" class="auth-input" required></select>
               </div>
               <div class="form-group">
                 <label data-i18n="trainer_modal_exp">СТАЖ (ЛЕТ)</label>
@@ -7955,6 +7953,8 @@
         loadExercises();
       }
       loadCoaches();
+      populateTrainerActivitySelects();
+      loadTrainerActivities();
 
       const today = new Date().toISOString().split("T")[0];
       const nextMonth = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
@@ -8591,11 +8591,11 @@
         "auth_mode_register": "📝 РЕГИСТРАЦИЯ",
         "tr_reg_title": "РЕГИСТРАЦИЯ НОВОГО ТРЕНЕРА",
         "tr_reg_sub": "Создаёт аккаунт тренера и вашу карточку в каталоге клуба",
-        "tr_reg_notice": "⚡ <strong>Заявка тренера:</strong> заполните данные и отправьте запрос. Инвайт-код не нужен — администратор подтвердит профиль в панели.",
+        "tr_reg_notice": "⚡ <strong>Заявка тренера:</strong> выберите вид деятельности и укажите стаж — описание «О себе» можно заполнить позже в профиле.",
+        "tr_reg_activity_lbl": "ВИД ДЕЯТЕЛЬНОСТИ",
         "adm_tr_req_title": "ЗАЯВКИ НА РОЛЬ ТРЕНЕРА",
         "adm_tr_req_sub": "Новые пользователи, подавшие запрос стать тренером при регистрации",
         "staff_invite_lbl": "ИНВАЙТ-КОД ТРЕНЕРА ОТ АДМИНА",
-        "tr_reg_bio_opt": "О СЕБЕ И СЕРТИФИКАТЫ (ОПЦИОНАЛЬНО)",
         "footer_trainer_portal": "⚡ Портал тренера (Вход)",
         "footer_admin_portal": "🛡️ Портал администратора",
         "adm_btn_invites": "🔑 ИНВАЙТЫ",
@@ -9242,11 +9242,11 @@
         "auth_mode_register": "📝 REGISTER",
         "tr_reg_title": "NEW COACH REGISTRATION",
         "tr_reg_sub": "Creates your Trainer login account and public club coach card",
-        "tr_reg_notice": "⚡ <strong>Trainer request:</strong> enter your details and send a request. No invite code needed — an admin will approve your coach profile.",
+        "tr_reg_notice": "⚡ <strong>Trainer request:</strong> choose your activity type and enter experience — Bio can be added later in your Profile.",
+        "tr_reg_activity_lbl": "ACTIVITY TYPE",
         "adm_tr_req_title": "TRAINER REQUESTS",
         "adm_tr_req_sub": "Users requesting the Coach role during onboarding",
         "staff_invite_lbl": "TRAINER INVITE CODE (FROM ADMIN)",
-        "tr_reg_bio_opt": "BIO & CERTIFICATIONS (OPTIONAL)",
         "footer_trainer_portal": "⚡ Coach Portal (Sign In)",
         "footer_admin_portal": "🛡️ Admin Portal",
         "adm_btn_invites": "🔑 INVITES",
@@ -9391,6 +9391,7 @@
       });
 
       // Re-render exercises with updated localized badges and buttons
+      populateTrainerActivitySelects();
       if (typeof exercisesCache !== "undefined" && exercisesCache.length) {
         filterExercisesCombined(document.getElementById("exerciseSearchInput")?.value || "");
       }
@@ -10748,12 +10749,10 @@
         role: "User"
       };
       if (clearInputs) {
-        ["regName", "regEmail", "regOtpCode", "regPassword", "regTrSpec", "regTrBio"].forEach(id => {
+        ["regName", "regEmail", "regOtpCode", "regPassword", "regTrSpec", "regTrExp"].forEach(id => {
           const el = document.getElementById(id);
           if (el) el.value = "";
         });
-        const expEl = document.getElementById("regTrExp");
-        if (expEl) expEl.value = "3";
       }
       goToRegStep(1);
     }
@@ -10915,17 +10914,21 @@
       };
 
       if (role === "Trainer") {
-        const specialization = document.getElementById("regTrSpec")?.value.trim() || "";
-        const experienceYears = parseInt(document.getElementById("regTrExp")?.value || "3", 10);
-        const bio = document.getElementById("regTrBio")?.value.trim() || "";
-        if (!specialization) {
-          showToast(isRu ? "Укажите вашу специализацию" : "Enter your specialization", "error");
+        const activityType = document.getElementById("regTrSpec")?.value.trim() || "";
+        const expRaw = (document.getElementById("regTrExp")?.value ?? "").trim();
+        const experienceYears = parseInt(expRaw, 10);
+        if (!activityType) {
+          showToast(isRu ? "Выберите вид деятельности из списка" : "Select an activity type from the list", "error");
           document.getElementById("regTrSpec")?.focus();
           return;
         }
-        payload.specialization = specialization;
-        payload.experienceYears = Number.isNaN(experienceYears) ? 3 : experienceYears;
-        payload.bio = bio;
+        if (expRaw === "" || Number.isNaN(experienceYears) || experienceYears < 0 || experienceYears > 60) {
+          showToast(isRu ? "Укажите стаж работы (от 0 до 60 лет)" : "Enter experience years (0 to 60)", "error");
+          document.getElementById("regTrExp")?.focus();
+          return;
+        }
+        payload.activityType = activityType;
+        payload.experienceYears = experienceYears;
       }
 
       const btn = document.getElementById("regStep3SubmitBtn");
@@ -11200,6 +11203,75 @@
       }
       const key = (c.name || "").toLowerCase().trim();
       return coachDefaultPhotos[key] || "https://images.unsplash.com/photo-1583454110551-21f2fa2afe61?q=80&w=600&auto=format&fit=crop";
+    }
+
+    let trainerActivitiesCatalog = [
+      { value: "StrengthAndConditioning", labelRu: "Силовой тренинг и бодибилдинг", labelEn: "Strength & Conditioning" },
+      { value: "CrossFitAndFunctional", labelRu: "Кроссфит и функциональный тренинг", labelEn: "CrossFit & Functional Training" },
+      { value: "CardioAndHyrox", labelRu: "Кардио и HYROX", labelEn: "Cardio & HYROX" },
+      { value: "WeightLossAndFitness", labelRu: "Похудение и фитнес", labelEn: "Weight Loss & Fitness" },
+      { value: "BoxingAndMartialArts", labelRu: "Бокс и единоборства", labelEn: "Boxing & Martial Arts" },
+      { value: "YogaAndStretching", labelRu: "Йога, пилатес и растяжка", labelEn: "Yoga, Pilates & Stretching" },
+      { value: "Powerlifting", labelRu: "Пауэрлифтинг и тяжёлая атлетика", labelEn: "Powerlifting & Weightlifting" },
+      { value: "RehabilitationAndMobility", labelRu: "Реабилитация и ЛФК", labelEn: "Rehabilitation & Mobility" },
+      { value: "SwimmingAndAqua", labelRu: "Плавание и аквафитнес", labelEn: "Swimming & Aqua Fitness" },
+      { value: "GroupPrograms", labelRu: "Групповые программы", labelEn: "Group Programs" }
+    ];
+
+    async function loadTrainerActivities() {
+      try {
+        const remote = await api("/api/trainers/activities");
+        if (Array.isArray(remote) && remote.length > 0) {
+          trainerActivitiesCatalog = remote;
+          populateTrainerActivitySelects();
+        }
+      } catch {
+        // Fallback array already initialized
+      }
+    }
+
+    function populateTrainerActivitySelects() {
+      const isRu = (currentApexLang === "ru");
+      const regSelect = document.getElementById("regTrSpec");
+      if (regSelect) {
+        const prev = regSelect.value;
+        regSelect.innerHTML = `<option value="">${isRu ? "— Выберите вид деятельности —" : "— Select activity type —"}</option>` +
+          trainerActivitiesCatalog.map(item => {
+            const label = isRu ? item.labelRu : item.labelEn;
+            return `<option value="${escapeHtml(item.value)}">${escapeHtml(label)}</option>`;
+          }).join("");
+        if (prev && trainerActivitiesCatalog.some(x => x.value === prev)) {
+          regSelect.value = prev;
+        }
+      }
+
+      const ownSelect = document.getElementById("trOwnSpecInput");
+      if (ownSelect) {
+        const prev = ownSelect.value;
+        ownSelect.innerHTML = trainerActivitiesCatalog.map(item => {
+          const label = isRu ? item.labelRu : item.labelEn;
+          return `<option value="${escapeHtml(item.labelRu)}">${escapeHtml(label)}</option>`;
+        }).join("");
+        if (prev) setTrainerOwnSelectValue(ownSelect, prev);
+      }
+    }
+
+    function setTrainerOwnSelectValue(selectEl, specValue) {
+      if (!selectEl || !specValue) return;
+      const trimmed = specValue.trim();
+      const byRu = trainerActivitiesCatalog.find(x => x.labelRu.toLowerCase() === trimmed.toLowerCase() || x.labelEn.toLowerCase() === trimmed.toLowerCase() || x.value.toLowerCase() === trimmed.toLowerCase());
+      if (byRu) {
+        selectEl.value = byRu.labelRu;
+        return;
+      }
+      const existingCustom = Array.from(selectEl.options).find(o => o.value === trimmed);
+      if (!existingCustom) {
+        const opt = document.createElement("option");
+        opt.value = trimmed;
+        opt.textContent = trimmed;
+        selectEl.appendChild(opt);
+      }
+      selectEl.value = trimmed;
     }
 
     async function loadCoaches() {
@@ -14411,7 +14483,8 @@
         return;
       }
       if (saveBtn) saveBtn.disabled = false;
-      specEl.value = me.specialization || "";
+      populateTrainerActivitySelects();
+      setTrainerOwnSelectValue(specEl, me.specialization || "");
       expEl.value = me.experienceYears ?? 5;
       photoEl.value = me.imageUrl || "";
       bioEl.value = me.bio || "";

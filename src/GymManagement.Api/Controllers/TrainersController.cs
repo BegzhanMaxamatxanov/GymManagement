@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using GymManagementApi.DTOs;
+using GymManagementApi.Services;
 using GymManagementApi.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -20,6 +21,11 @@ public class TrainersController : ControllerBase
 
     private int CurrentUserId =>
         int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
+
+    [HttpGet("activities")]
+    [AllowAnonymous]
+    public ActionResult<IEnumerable<TrainerActivityOptionDto>> GetActivityTypes() =>
+        Ok(TrainerActivityCatalog.GetAll());
 
     [HttpGet]
     [AllowAnonymous]
